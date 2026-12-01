@@ -28,7 +28,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import type { NodeType, WorkflowNode, WorkflowEdge } from './OrchestrationCanvas';
-import { renderAiIcon, AuraDevIcon } from './icons/AiProviderIcons';
+import { renderAiIcon, AuraDevIcon, AuraMarkIcon } from './icons/AiProviderIcons';
 import { AI_PROVIDERS, DEFAULT_AI_QUOTAS, formatModelDisplayName } from '../constants/ai';
 import { hexToRgba, getContrastTextColor } from '../utils/color';
 import { getFieldTokens } from '../utils/fieldTokens';
@@ -56,7 +56,10 @@ export interface OrchestrationMaestroPanelProps {
   ) => Promise<string>;
   onConnectNodes: (fromNodeId: string, toNodeId: string, fromPort?: string, toPort?: string) => boolean;
   onUpdateNode: (nodeId: string, updates: Partial<WorkflowNode> | { config?: any; title?: string; subtitle?: string }) => void;
-  onDeleteNode: (node: WorkflowNode) => void;
+  /** pede a exclusão de vários nós de uma vez; o usuário confirma uma única vez */
+  onDeleteNodes: (nodes: WorkflowNode[]) => void;
+  /** remove conexões pelo id e devolve quantas foram removidas */
+  onDisconnectEdges: (edgeIds: string[]) => number;
   onRunWorkflow: () => void;
   onOpenUrl?: (url: string, browserNodeId?: string) => Promise<string>;
   onOpenProject?: (projectName: string, browserNodeId?: string) => Promise<string>;
@@ -126,7 +129,8 @@ export const OrchestrationMaestroPanel: React.FC<OrchestrationMaestroPanelProps>
   onAddNode,
   onConnectNodes,
   onUpdateNode,
-  onDeleteNode,
+  onDeleteNodes,
+  onDisconnectEdges,
   onRunWorkflow,
   onOpenUrl,
   onOpenProject,
@@ -620,11 +624,15 @@ Formatos aceitos:
      "title": "Novo Título",
      "config": { "prompt": "Novo prompt detalhado..." }
    }
-4. run_workflow: Inicia a execução do fluxo no canvas.
+4. delete_node: Remove um nó existente e as conexões dele. O usuário recebe uma janela de confirmação, então é seguro pedir; várias ações delete_node na mesma resposta viram uma única confirmação.
+   Exemplo: { "action": "delete_node", "nodeId": "id-do-no" }
+5. disconnect_nodes: Remove uma conexão sem apagar os nós. Use o "id" da conexão em "Conexões existentes" ou os nós "from" e "to".
+   Exemplo: { "action": "disconnect_nodes", "edgeId": "id-da-conexao" }
+6. run_workflow: Inicia a execução do fluxo no canvas.
    Exemplo: { "action": "run_workflow" }
-5. open_url: Abre uma URL no componente de Navegador do canvas (cria um navegador se não houver). Aceita localhost.
+7. open_url: Abre uma URL no componente de Navegador do canvas (cria um navegador se não houver). Aceita localhost.
    Exemplo: { "action": "open_url", "url": "http://localhost:5173" }
-6. open_project: Coloca o projeto no canvas (se ainda não estiver), liga ao Navegador e abre a dev URL dele, subindo o servidor se estiver offline. Use o nome de um dos "Projetos disponíveis".
+8. open_project: Coloca o projeto no canvas (se ainda não estiver), liga ao Navegador e abre a dev URL dele, subindo o servidor se estiver offline. Use o nome de um dos "Projetos disponíveis".
    Exemplo: { "action": "open_project", "projectName": "estancia-bahia-painel-interno" }
 
 Exemplo de pipeline completo conectado:
@@ -640,6 +648,7 @@ Exemplo de pipeline completo conectado:
 
 DIRETRIZES:
 - Seja proativo, claro e preciso. Explique em português o que você está configurando.
+- Se o usuário pedir para remover, limpar ou simplificar o fluxo, use delete_node e disconnect_nodes: você TEM permissão para isso (o usuário confirma a exclusão). Nunca diga que não consegue remover nós.
 - Se o usuário pedir para resolver uma issue, criar um fluxo ou adicionar agentes, crie os cards E conecte-os com "connect_nodes" no bloco \`\`\`json:actions.
 - Não use dados falsos ou mocks. Use as issues reais informadas acima quando o usuário perguntar sobre elas.
 - Para abrir uma aplicação ou URL no navegador do canvas use as ações open_project / open_url. Nunca instale dependências (como o portless) sem o usuário pedir.
@@ -728,6 +737,7 @@ DIRETRIZES:
       const actions = inferMissingConnections(parsedActions, promptToSend);
       const executedActions: MaestroAction[] = [];
       const createdNodeIds: string[] = [];
+      const deleteTargets: WorkflowNode[] = [];
 
       // 4. Calcular posições organizadas em pipeline para os nós criados neste lote
       const batchLayout = calculateMaestroBatchLayout(actions, nodes);
@@ -783,14 +793,17 @@ DIRETRIZES:
               console.warn('[Maestro] Error executing update_node:', err);
             }
           } else if (action.action === 'delete_node') {
+            // a exclusão só acontece depois que o usuário confirma, uma vez para o lote todo
+            const targetNode = nodes.find((n) => n.id === resolveNodeId(action.nodeId, createdNodeIds));
+            if (targetNode && !deleteTargets.some((n) => n.id === targetNode.id)) deleteTargets.push(targetNode);
+          } else if (action.action === 'disconnect_nodes') {
             try {
-              const targetNode = nodes.find((n) => n.id === resolveNodeId(action.nodeId, createdNodeIds));
-              if (targetNode) {
-                onDeleteNode(targetNode);
-                executedActions.push(action);
-              }
+              const fromId = action.from ? resolveNodeId(action.from, createdNodeIds) : '';
+              const toId = action.to ? resolveNodeId(action.to, createdNodeIds) : '';
+              const ids = edges.filter((e) => (action.edgeId ? e.id === action.edgeId : fromId && toId ? e.fromNodeId === fromId && e.toNodeId === toId : false)).map((e) => e.id);
+              if (ids.length && onDisconnectEdges(ids) > 0) executedActions.push(action);
             } catch (err) {
-              console.warn('[Maestro] Error executing delete_node:', err);
+              console.warn('[Maestro] Error executing disconnect_nodes:', err);
             }
           } else if (action.action === 'open_url') {
             try {
@@ -819,6 +832,11 @@ DIRETRIZES:
             }
           }
         }
+      }
+
+      if (deleteTargets.length > 0) {
+        onDeleteNodes(deleteTargets);
+        onToast?.(`O Maestro pediu para excluir ${deleteTargets.length} ${deleteTargets.length === 1 ? 'nó' : 'nós'}. Confirme na janela para concluir.`);
       }
 
       // 5. Append Assistant Message
@@ -1052,7 +1070,7 @@ DIRETRIZES:
 
           {/* Active AI Logo, Name & Model Badge */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <AuraDevIcon size={17} />
+            <AuraMarkIcon size={17} />
             <div
               style={{
                 color: textPrimary,

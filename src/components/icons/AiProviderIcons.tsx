@@ -27,6 +27,14 @@ export const AuraDevIcon: React.FC<{ size?: number; style?: React.CSSProperties 
   />
 );
 
+// Marca do Aura Dev sem o fundo, na cor do texto (usada no Maestro)
+export const AuraMarkIcon: React.FC<{ size?: number; color?: string; style?: React.CSSProperties }> = ({ size = 16, color = 'currentColor', style }) => (
+  <svg width={size} height={size} viewBox="110 110 480 480" fill="none" aria-hidden style={{ flex: 'none', display: 'inline-block', ...style }}>
+    <path d="M570.736 497.281C577.509 510.666 572.149 527.007 558.764 533.781L497.803 564.629C484.418 571.402 468.077 566.042 461.303 552.657L375.941 383.967C365.889 364.103 337.521 364.103 327.469 383.967L243.577 549.752C236.803 563.137 220.462 568.497 207.077 561.724L147.346 531.498C133.972 524.731 128.608 508.408 135.36 495.026L313.692 141.606C318.311 132.452 327.69 126.68 337.942 126.68H366.503C376.745 126.68 386.115 132.44 390.739 141.578L570.736 497.281Z" fill={color} />
+    <circle cx="353.023" cy="501.271" r="62.2745" fill={color} fillOpacity={0.45} />
+  </svg>
+);
+
 // Claude Color Official SVG Icon
 export const ClaudeIcon: React.FC<{ size?: number; style?: React.CSSProperties }> = ({ size = 16, style }) => (
   <img

@@ -74,6 +74,8 @@ export interface ElectronAPI {
     kill: (id: string) => void;
     setCwd?: (id: string, cwd: string) => Promise<boolean>;
     setAllCwd?: (cwd: string) => Promise<{ success: boolean }>;
+    setBridge?: (enabled: boolean) => Promise<{ success: boolean; supported: boolean }>;
+    setBridgeLabels?: (labels: Record<string, string>) => Promise<boolean>;
     setAccentColor?: (accentColor: string) => Promise<{ success: boolean; error?: string }>;
     getHistory?: (id: string) => Promise<string>;
     getHistoryWithSeq?: (id: string) => Promise<{ history: string; seq: number }>;
@@ -208,11 +210,24 @@ export interface ElectronAPI {
     savePdf: (payload: { pdfPath: string; defaultName: string }) => Promise<{ path?: string; canceled?: boolean; error?: string }>;
     printPdf: (payload: { defaultName: string }) => Promise<{ path?: string; canceled?: boolean; error?: string }>;
   };
+  passwords?: {
+    available: () => Promise<boolean>;
+    list: (origin?: string) => Promise<Array<{ id: string; origin: string; username: string; updatedAt: number }>>;
+    check: (origin: string, username: string, password: string) => Promise<'new' | 'changed' | 'same' | 'never' | 'unavailable'>;
+    save: (origin: string, username: string, password: string) => Promise<boolean>;
+    reveal: (id: string) => Promise<string | null>;
+    remove: (id: string) => Promise<void>;
+    never: (origin: string) => Promise<void>;
+  };
+  browser?: {
+    emulate: (id: number, preset: { w: number; h: number; dpr: number; mobile: boolean; ua?: string } | null) => Promise<{ success: boolean }>;
+  };
   shell: {
     exec: (command: string, cwd?: string) => Promise<{ stdout: string; stderr: string; error: string | null; exitCode: number; newCwd?: string | null }>;
     openExternal: (url: string) => Promise<{ success: boolean; error?: string }>;
     openInSystemTerminal?: (command: string, cwd?: string) => Promise<{ success: boolean; error?: string }>;
     showItemInFolder?: (itemPath: string) => Promise<{ success: boolean; error?: string }>;
+    onOpenBrowserTab?: (cb: (url: string) => void) => () => void;
   };
   git?: {
     getWorkspaceGitInfo: (workspacePath: string, activeFilePath?: string) => Promise<{

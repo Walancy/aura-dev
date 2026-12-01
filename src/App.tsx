@@ -87,7 +87,11 @@ import {
   ArrowUpCircle,
 } from 'lucide-react';
 import avatarImg from './avatar.png';
-import { PreviewTabView } from './components/ide/PreviewTabView';
+import { BrowserView } from './components/browser/BrowserView';
+import { SiteIcon } from './components/browser/SiteIcon';
+import { BrowserTabIcon } from './components/browser/BrowserTabIcon';
+import { OpenLinkPopup } from './components/browser/OpenLinkPopup';
+import { newBrowserTab, patchTab, type BrowserTab } from './components/browser/browserTabs';
 import { FileIcon, FolderIcon } from './components/FileIcon';
 import { PromptEditor, PromptEditorRef } from './components/PromptEditor';
 import { SidebarPanels } from './components/ide/SidebarPanels';
@@ -164,8 +168,10 @@ import { MiniSwitch } from './components/ui/MiniSwitch';
 import { detectDevCommand, detectPackageManager, listScripts, otherCommands, scriptCommand, PACKAGE_MANAGERS, type PackageManager } from './utils/devCommand';
 import { computeDailyBudget, parseResetTimestamp, type DailyBudget } from './utils/dailyBudget';
 import { planChecks, parseTscOutput, parseEslintJson, parseOxlintJson, type CheckResult } from './utils/projectCheck';
-import { extractDocumentSymbols, getFileLanguage, isMarkdownFile, isPreviewableFile, isTexFile } from './utils/editor';
+import { extractDocumentSymbols, getFileLanguage, isMarkdownFile, isPreviewableFile, isSvgFile, isTexFile } from './utils/editor';
 import { LatexPreview } from './components/ide/LatexPreview';
+import { SvgPreview } from './components/ide/SvgPreview';
+import { CodeSelectionAi } from './components/ide/CodeSelectionAi';
 import type { DocumentSymbol } from './utils/editor';
 import { NativeXTerm } from './components/NativeXTerm';
 import type { NativeXTermProps } from './components/NativeXTerm';
@@ -187,6 +193,7 @@ import { GithubMarkIcon } from './components/auth/GithubLoginScreen';
 import { ResumeSessionModal } from './components/modals/ResumeSessionModal';
 import { ProjectAiModal } from './components/modals/ProjectAiModal';
 import { PullRequestDetail, type PullReviewTarget } from './components/reviews/PullRequestDetail';
+import { useRepoPulse } from './utils/repoPulse';
 import { PullRequestsList } from './components/reviews/PullRequestsList';
 import { ActionsSidebar, ActionsView } from './components/actions/ActionsPanels';
 import { getCachedPulls, refreshPulls, subscribePulls } from './components/reviews/pullListStore';
@@ -2435,8 +2442,6 @@ export const App: React.FC = () => {
   const [activeActivityTab, setActiveActivityTab] = useState<'explorer' | 'search' | 'git' | 'debug' | 'preview' | 'testing' | 'design' | 'reviews' | 'actions'>('explorer');
   const [actionsWf, setActionsWf] = useState<number | null>(null);
   const [actionsRun, setActionsRun] = useState<number | null>(null);
-  const [previewTabUrl, setPreviewTabUrl] = useState<string | null>(null);
-  const [previewTabActive, setPreviewTabActive] = useState(false);
   const [gitModifiedCount, setGitModifiedCount] = useState<number>(0);
 
   useEffect(() => {
@@ -3191,6 +3196,7 @@ export const App: React.FC = () => {
   const promptEditorRef = useRef<PromptEditorRef>(null);
   const termInputRef = useRef<HTMLInputElement>(null);
   const editorInstanceRef = useRef<any>(null);
+  const [ideEditor, setIdeEditor] = useState<any>(null);
 
   // Multi-project terminal and AI session references (preserves running state across projects)
   const projectTerminalSessionsRef = useRef<Record<string, { sessions: TerminalSessionItem[]; activeId: string }>>({});
@@ -3861,6 +3867,7 @@ export const App: React.FC = () => {
 
   const handleEditorMount: OnMount = (editor, monaco) => {
     editorInstanceRef.current = editor;
+    setIdeEditor(editor);
     (window as any).monaco = monaco;
 
     // Configure TypeScript / JavaScript options to prevent false noise from missing node_modules/@types in browser
@@ -5560,6 +5567,8 @@ export const App: React.FC = () => {
       document.removeEventListener('visibilitychange', poll);
     };
   }, [githubAuthStatus, refreshGitHubIssues]);
+  // mudança de issue ou PR chega em segundos (checagem condicional a cada 5s, sem gastar limite da API)
+  useRepoPulse(activeHeaderProject?.fullName || gitRepoName, githubAuthStatus === 'authenticated', () => refreshGitHubIssues(true));
 
   // Mantém o gitRepoName alinhado com o projeto ativo selecionado no cabeçalho
   useEffect(() => {
@@ -6157,6 +6166,40 @@ export const App: React.FC = () => {
     getDesignBridgeManifestSync(workspacePath)
   );
   const [selectedDesignScreen, setSelectedDesignScreen] = useState<DesignScreenSpec | null>(null);
+  // abas de navegador do IDE (ficam na faixa de abas do editor, como um navegador comum)
+  const [ideBrowserTabs, setIdeBrowserTabs] = useState<BrowserTab[]>([]);
+  const [ideBrowserId, setIdeBrowserId] = useState<string | null>(null);
+  const [previewTabActive, setPreviewTabActive] = useState(false);
+  const [linkChoice, setLinkChoice] = useState<{ url: string; anchor: HTMLElement } | null>(null);
+  const [cliBrowserRequest, setCliBrowserRequest] = useState<{ url: string; nonce: number } | null>(null);
+  const ideBrowserShown = previewTabActive && !!ideBrowserId && !selectedDesignScreen;
+  const openIdeBrowser = (url: string) => {
+    const existing = ideBrowserTabs.find((t) => t.url === url);
+    const tab = existing || newBrowserTab(url);
+    if (!existing) setIdeBrowserTabs((prev) => [...prev, tab]);
+    setIdeBrowserId(tab.id);
+    setPreviewTabActive(true);
+    setSelectedDesignScreen(null);
+  };
+  const closeIdeBrowser = (id: string) => {
+    const left = ideBrowserTabs.filter((t) => t.id !== id);
+    setIdeBrowserTabs(left);
+    if (ideBrowserId === id) {
+      setIdeBrowserId(left[left.length - 1]?.id ?? null);
+      if (!left.length) setPreviewTabActive(false);
+    }
+  };
+  // links de janela nova dentro de uma aba de navegador viram outra aba, no modo em que o usuário está
+  const openLinkInAppRef = useRef<(url: string) => void>(() => {});
+  useEffect(() => window.electronAPI?.shell?.onOpenBrowserTab?.((u) => openLinkInAppRef.current(u)), []);
+  const openLinkInApp = (url: string) => {
+    if (activeTab === 'cli') setCliBrowserRequest({ url, nonce: Date.now() });
+    else {
+      if (activeTab !== 'ide') setActiveTab('ide');
+      openIdeBrowser(url);
+    }
+  };
+  openLinkInAppRef.current = openLinkInApp;
   const [selectedDesignPreviewUrl, setSelectedDesignPreviewUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -9734,13 +9777,13 @@ Se encontrar qualquer problema, corrija-o imediatamente e explique o ajuste real
               <button
                 type="button"
                 className="df-pressable"
-                onClick={() => window.electronAPI?.shell?.openExternal?.(srv.url)}
-                title={`Abrir ${srv.url} no navegador${srv.serviceName ? ` (${srv.serviceName})` : ''}`}
+                onClick={(e) => setLinkChoice({ url: srv.url, anchor: e.currentTarget })}
+                title={`Abrir ${srv.url}${srv.serviceName ? ` (${srv.serviceName})` : ''}`}
                 style={{ display: 'flex', alignItems: 'center', padding: '0 5px 0 7px', border: 'none', background: 'transparent', cursor: 'pointer', color: '#3fb950' }}
                 onMouseEnter={(e) => (e.currentTarget.style.color = accentColor)}
                 onMouseLeave={(e) => (e.currentTarget.style.color = '#3fb950')}
               >
-                <Link2 size={14} strokeWidth={1.8} />
+                <SiteIcon url={srv.url} size={14} fallback={<Link2 size={14} strokeWidth={1.8} />} />
               </button>
               {hoveredServerKey === srv.pid + ':' + srv.port && (
                 <div
@@ -11912,9 +11955,9 @@ Se encontrar qualquer problema, corrija-o imediatamente e explique o ajuste real
                   />
                 ) : activeActivityTab !== 'explorer' ? (
                   <SidebarPanels
-                    previewUrl={previewTabUrl}
+                    previewUrl={ideBrowserTabs.find((t) => t.id === ideBrowserId)?.url ?? null}
                     projects={headerProjectsList}
-                    onOpenPreview={(u) => { setPreviewTabUrl(u); setPreviewTabActive(true); }}
+                    onOpenPreview={openIdeBrowser}
                     activeTab={activeActivityTab}
                     workspacePath={workspacePath}
                     themeTokens={themeTokens}
@@ -12665,29 +12708,33 @@ Se encontrar qualquer problema, corrija-o imediatamente e explique o ajuste real
                   </div>
                 )}
 
-                {previewTabUrl && (
-                  <div
-                    onClick={() => {
-                      setSelectedDesignScreen(null);
-                      setPreviewTabActive(true);
-                    }}
-                    style={{ height: 28, paddingLeft: 10, paddingRight: 8, borderRadius: 5, background: previewTabActive && !selectedDesignScreen ? (isEffectiveDark ? '#1c1c1c' : '#e5e7eb') : 'transparent', alignItems: 'center', gap: 6, display: 'flex', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
-                  >
-                    <Monitor size={14} color={accentColor} />
-                    <div style={{ color: previewTabActive && !selectedDesignScreen ? themeTokens.textPrimary : themeTokens.textSecondary, fontSize: 12, fontFamily: 'Poppins', fontWeight: previewTabActive && !selectedDesignScreen ? 500 : 400 }}>
-                      Preview {previewTabUrl.replace(/^https?:\/\//, '')}
-                    </div>
+                {ideBrowserTabs.map((bt) => {
+                  const on = previewTabActive && ideBrowserId === bt.id && !selectedDesignScreen;
+                  return (
                     <div
-                      onClick={(e) => { e.stopPropagation(); setPreviewTabUrl(null); setPreviewTabActive(false); }}
-                      title="Fechar preview"
-                      style={{ width: 16, height: 16, borderRadius: 3, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                      key={bt.id}
+                      className="df-pressable"
+                      onClick={() => { setSelectedDesignScreen(null); setIdeBrowserId(bt.id); setPreviewTabActive(true); }}
+                      onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); closeIdeBrowser(bt.id); } }}
+                      title={bt.url}
+                      style={{ height: 28, paddingLeft: 10, paddingRight: 8, borderRadius: 5, background: on ? (isEffectiveDark ? '#1c1c1c' : '#e5e7eb') : 'transparent', alignItems: 'center', gap: 6, display: 'flex', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0, maxWidth: 200 }}
                     >
-                      <X size={12} color={themeTokens.textSecondary} />
+                      <BrowserTabIcon favicon={bt.favicon} size={14} color={accentColor} />
+                      <div style={{ color: on ? themeTokens.textPrimary : themeTokens.textSecondary, fontSize: 12, fontFamily: 'Poppins', fontWeight: on ? 500 : 400, overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
+                        {bt.title}
+                      </div>
+                      <div
+                        onClick={(e) => { e.stopPropagation(); closeIdeBrowser(bt.id); }}
+                        title="Fechar aba"
+                        style={{ width: 16, height: 16, borderRadius: 3, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0 }}
+                      >
+                        <X size={12} color={themeTokens.textSecondary} />
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })}
 
-                {openFiles.length === 0 && !previewTabUrl && !selectedDesignScreen ? (
+                {openFiles.length === 0 && ideBrowserTabs.length === 0 && !selectedDesignScreen ? (
                   <div style={{ padding: '0 10px', color: themeTokens.textSecondary, fontSize: 12 }}>Nenhum arquivo aberto</div>
                 ) : (
                   openFiles.map((file, idx) => {
@@ -13110,7 +13157,34 @@ Se encontrar qualquer problema, corrija-o imediatamente e explique o ajuste real
                 transition: 'max-width 0.2s ease, background 0.2s ease',
               }}
             >
-              {activeActivityTab === 'reviews' && showExplorer && reviewTarget ? (
+              {/* abas de navegador: todas ficam montadas (a página não recarrega ao trocar de aba) */}
+              <div style={{ position: 'absolute', inset: 10, display: ideBrowserShown ? 'flex' : 'none', flexDirection: 'column' }}>
+                {ideBrowserTabs.map((bt) => (
+                  <BrowserView
+                    key={bt.id}
+                    tab={bt}
+                    active={bt.id === ideBrowserId}
+                    isDark={isEffectiveDark}
+                    accentColor={accentColor}
+                    tokens={{ textPrimary: themeTokens.textPrimary, textSecondary: themeTokens.textSecondary, textMuted: themeTokens.textMuted, bgCard: themeTokens.bgCard }}
+                    onChange={(patch) => setIdeBrowserTabs((prev) => patchTab(prev, bt.id, patch))}
+                  />
+                ))}
+              </div>
+              {activeFile && !ideBrowserShown && (
+                <CodeSelectionAi
+                  editor={ideEditor}
+                  filePath={activeFile.path}
+                  language={getFileLanguage(activeFile.name)}
+                  aiProviderId={selectedAiProvider}
+                  aiName={(AI_PROVIDERS.find((p) => p.id === selectedAiProvider) || AI_PROVIDERS[0]).name}
+                  model={activeModels[selectedAiProvider]?.currentModelId}
+                  cwd={workspacePath}
+                  isDark={isEffectiveDark}
+                  accentColor={accentColor}
+                />
+              )}
+              {ideBrowserShown ? null : activeActivityTab === 'reviews' && showExplorer && reviewTarget ? (
                 <PullRequestDetail
                   target={reviewTarget}
                   isEffectiveDark={isEffectiveDark}
@@ -13324,8 +13398,6 @@ Se encontrar qualquer problema, corrija-o imediatamente e explique o ajuste real
                     />
                   </div>
                 </div>
-              ) : previewTabActive && previewTabUrl ? (
-                <PreviewTabView url={previewTabUrl} onUrlChange={setPreviewTabUrl} themeTokens={themeTokens} isEffectiveDark={isEffectiveDark} accentColor={accentColor} />
               ) : activeReview ? (
                 <div style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%' }}>
                   {/* Review Toolbar */}
@@ -13697,6 +13769,13 @@ Se encontrar qualquer problema, corrija-o imediatamente e explique o ajuste real
                       tokens={{ textPrimary: themeTokens.textPrimary, textSecondary: themeTokens.textSecondary, textMuted: themeTokens.textMuted, bgCard: themeTokens.bgCard }}
                       codeHidden={texCodeHidden}
                       onToggleCode={() => setTexCodeHidden((v) => !v)}
+                    />
+                  ) : isSvgFile(activeFile.name) ? (
+                    <SvgPreview
+                      content={activeFile.content}
+                      accentColor={accentColor}
+                      isDark={isEffectiveDark}
+                      tokens={{ textPrimary: themeTokens.textPrimary, textSecondary: themeTokens.textSecondary, textMuted: themeTokens.textMuted, bgCard: themeTokens.bgCard }}
                     />
                   ) : (
                   <div style={{ flex: '1 1 0', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
@@ -18863,6 +18942,7 @@ Se encontrar qualquer problema, corrija-o imediatamente e explique o ajuste real
           openPullCount={openPrCount}
           onSendPromptToAi={sendPromptToAi}
           reviewRequest={cliReviewRequest}
+          browserRequest={cliBrowserRequest}
           repoFullName={activeHeaderProject?.fullName}
           reviewAiProvider={(() => {
             const prov = AI_PROVIDERS.find((p) => p.id === selectedAiProvider) || AI_PROVIDERS[0];
@@ -19484,6 +19564,17 @@ Se encontrar qualquer problema, corrija-o imediatamente e explique o ajuste real
         })()}
 
         {/* Global Toast Notification (Auto-dismisses & click to dismiss) */}
+        {linkChoice && (
+          <OpenLinkPopup
+            url={linkChoice.url}
+            anchor={linkChoice.anchor}
+            isDark={isEffectiveDark}
+            accentColor={accentColor}
+            onClose={() => setLinkChoice(null)}
+            onDefault={() => { window.electronAPI?.shell?.openExternal?.(linkChoice.url); setLinkChoice(null); }}
+            onApp={() => { openLinkInApp(linkChoice.url); setLinkChoice(null); }}
+          />
+        )}
         {toastMessage && (
           <div
             className="df-popover df-pressable"

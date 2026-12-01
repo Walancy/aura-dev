@@ -1518,13 +1518,13 @@ export const NativeXTerm: React.FC<NativeXTermProps> = ({
             position: 'absolute', top: padY, left: padX, right: padX, zIndex: 4, boxSizing: 'border-box', padding: '5px 10px',
             display: 'flex', alignItems: 'flex-start', gap: 8, pointerEvents: 'none', fontSize: 11.5, lineHeight: 1.4, textTransform: 'none', letterSpacing: 'normal',
             fontFamily: 'inherit', color: isDark ? '#e6e6e6' : '#222',
-            background: `color-mix(in srgb, ${accentColor} 16%, ${isDark ? '#101010' : '#ffffff'})`,
-            borderBottom: `1px solid color-mix(in srgb, ${accentColor} 45%, transparent)`,
+            background: `color-mix(in srgb, ${cursorColor || accentColor} 16%, ${isDark ? '#101010' : '#ffffff'})`, // cor da IA do terminal (a do app é outra)
+            borderBottom: `1px solid color-mix(in srgb, ${cursorColor || accentColor} 45%, transparent)`,
             // espelho do cabeçalho do Claude: cobre a 1ª linha da tela, com a fonte do terminal e sem mexer no layout
             ...(nativeBar ? { top: rowBox.top, left: rowBox.left, right: 'auto', width: rowBox.width, height: rowBox.h, padding: '0 10px', alignItems: 'center', fontSize, lineHeight: `${rowBox.h}px`, fontFamily: `"${fontFamily}", "JetBrains Mono", monospace`, whiteSpace: 'nowrap' } : {}),
           }}
         >
-          <span style={{ color: accentColor, flexShrink: 0 }}>❯</span>
+          <span style={{ color: cursorColor || accentColor, flexShrink: 0 }}>❯</span>
           <span
             ref={stickyTextRef}
             style={{ flex: 1, minWidth: 0, display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: (stickyOpen ? 'none' : nativeBar ? 1 : 2) as any, overflow: stickyOpen ? 'auto' : 'hidden', maxHeight: stickyOpen ? 220 : undefined, wordBreak: 'break-word', pointerEvents: stickyOpen ? 'auto' : 'none' }}

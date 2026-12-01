@@ -161,9 +161,13 @@ export function isTexFile(fileName: string): boolean {
   return /\.tex$/i.test(fileName);
 }
 
-/** Arquivos com pré-visualização ao lado (Markdown e LaTeX). */
+export function isSvgFile(fileName: string): boolean {
+  return /\.svg$/i.test(fileName);
+}
+
+/** Arquivos com pré-visualização ao lado (Markdown, LaTeX e SVG). */
 export function isPreviewableFile(fileName: string): boolean {
-  return isMarkdownFile(fileName) || isTexFile(fileName);
+  return isMarkdownFile(fileName) || isTexFile(fileName) || isSvgFile(fileName);
 }
 
 export function isMarkdownFile(fileName: string): boolean {

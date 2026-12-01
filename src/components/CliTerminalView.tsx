@@ -1,6 +1,7 @@
 import { createPortal } from 'react-dom';
 import { TreeCollapse } from './ui/TreeCollapse';
 import { PullRequestDetail, type PullReviewTarget } from './reviews/PullRequestDetail';
+import { MiniSwitch } from './ui/MiniSwitch';
 import { PullRequestsList } from './reviews/PullRequestsList';
 import { ActionsSidebar, ActionsView } from './actions/ActionsPanels';
 import type { TeamAiProvider } from './team/TeamAiPanel';
@@ -20,6 +21,7 @@ import {
   XCircle,
   Columns3,
   MoreHorizontal,
+  Workflow,
   ArrowLeft,
   ArrowRight,
   FolderPlus,
@@ -81,8 +83,14 @@ import Editor, { DiffEditor } from '@monaco-editor/react';
 import { defineAuraDarkTheme } from './monacoTheme';
 import { AUTOCOMPLETE_OPTIONS, setupAutocomplete } from './monacoAutocomplete';
 import { OutlineTimelineCards } from './ide/OutlineTimelineCards';
-import { getFileLanguage, isMarkdownFile, isPreviewableFile, isTexFile } from '../utils/editor';
+import { getFileLanguage, isMarkdownFile, isPreviewableFile, isSvgFile, isTexFile } from '../utils/editor';
 import { LatexPreview } from './ide/LatexPreview';
+import { SvgPreview } from './ide/SvgPreview';
+import { CodeSelectionAi } from './ide/CodeSelectionAi';
+import { AI_PROVIDERS } from '../constants/ai';
+import { BrowserView } from './browser/BrowserView';
+import { BrowserTabIcon } from './browser/BrowserTabIcon';
+import { newBrowserTab, patchTab, type BrowserTab } from './browser/browserTabs';
 import { renderMarkdownPreview } from '../utils/markdown';
 import { ConfirmDeleteModal } from './modals/ConfirmDeleteModal';
 import { SidebarPanels } from './ide/SidebarPanels';
@@ -186,6 +194,8 @@ export interface CliTerminalViewProps {
   onSendPromptToAi?: (text: string) => void;
   /** pedido externo (notificação "Revisar"): abre este pull request no painel de reviews */
   reviewRequest?: { repo: string; number: number; nonce: number } | null;
+  /** pedido externo (link do header): abre este endereço numa aba de navegador */
+  browserRequest?: { url: string; nonce: number } | null;
   onOpenIssueDetails?: (issueNumber: number) => void;
   gitIssues?: GitHubIssueItem[];
   refreshGitHubIssues?: () => Promise<void>;
@@ -284,6 +294,25 @@ const SplitHintIcon: React.FC<{ mode: 'right' | 'bottom' | 'merge'; size?: numbe
   </svg>
 );
 
+/** Mostra um PDF no leitor embutido do Chromium; converte o data URL em blob para aguentar arquivos grandes. */
+const PdfFrame: React.FC<{ dataUrl: string; title: string }> = ({ dataUrl, title }) => {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let made = '';
+    let alive = true;
+    fetch(dataUrl).then((r) => r.blob()).then((b) => {
+      if (!alive) return;
+      made = URL.createObjectURL(b);
+      setUrl(made);
+    }).catch(() => {});
+    return () => {
+      alive = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [dataUrl]);
+  return url ? <iframe className="df-view-enter" title={title} src={url} style={{ width: '100%', height: '100%', border: 'none', background: '#fff' }} /> : <span>Carregando…</span>;
+};
+
 export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
   workspacePath,
   fileTree,
@@ -331,6 +360,7 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
   reviewAiProvider,
   onSendPromptToAi,
   reviewRequest,
+  browserRequest,
   dockTabs,
   renderDockContent,
   problemsSummary,
@@ -718,6 +748,30 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
   const [isExplorerCollapsed, setIsExplorerCollapsed] = useState<boolean>(false);
   const showPrDetail = sidebarTab === 'reviews' && !isExplorerCollapsed && prTarget !== null;
   const showActions = sidebarTab === 'actions' && !isExplorerCollapsed;
+
+  // abas de navegador: ficam na faixa de abas, ao lado das áreas de trabalho
+  const [browserTabs, setBrowserTabs] = useState<BrowserTab[]>([]);
+  const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
+  const browserOn = !!activeBrowserId && browserTabs.some((t) => t.id === activeBrowserId);
+  const openBrowserTab = (url: string) => {
+    const existing = browserTabs.find((t) => t.url === url);
+    const tab = existing || newBrowserTab(url);
+    if (!existing) setBrowserTabs((prev) => [...prev, tab]);
+    setActiveBrowserId(tab.id);
+    setSidebarTab('files');
+    setPrTarget(null);
+    setPreviewDesignScreen(null);
+    setCliDockTab('terminal');
+    closeViewer();
+  };
+  const closeBrowserTab = (id: string) => {
+    const left = browserTabs.filter((t) => t.id !== id);
+    setBrowserTabs(left);
+    if (activeBrowserId === id) setActiveBrowserId(left[left.length - 1]?.id ?? null);
+  };
+  useEffect(() => {
+    if (browserRequest) openBrowserTab(browserRequest.url);
+  }, [browserRequest?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!reviewRequest) return;
     setSidebarTab('reviews');
@@ -928,6 +982,26 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
   const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
   const [explorerMenuOpen, setExplorerMenuOpen] = useState<boolean>(false);
   const [explorerOptionsOpen, setExplorerOptionsOpen] = useState(false);
+  // "Orquestração": as IAs dos terminais conversam entre si pelo comando aura-term (desligado por padrão)
+  const [bridgeOn, setBridgeOn] = useState(() => {
+    try { return localStorage.getItem('aura_cli_bridge_v1') === '1'; } catch { return false; }
+  });
+  const [termMenuOpen, setTermMenuOpen] = useState(false);
+  const termMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!termMenuOpen) return;
+    const onDown = (e: MouseEvent) => !termMenuRef.current?.contains(e.target as Node) && setTermMenuOpen(false);
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [termMenuOpen]);
+  const toggleBridge = () => {
+    const next = !bridgeOn;
+    setBridgeOn(next);
+    try { localStorage.setItem('aura_cli_bridge_v1', next ? '1' : '0'); } catch {}
+    window.electronAPI?.pty?.setBridge?.(next).then((r) => {
+      if (next && r && !r.supported) onToast?.('A comunicação entre IAs ainda não funciona no Windows.');
+    });
+  };
   const explorerOptionsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!explorerOptionsOpen) return;
@@ -1106,6 +1180,17 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
 
   // Derived values for currently active workspace
   const gridMode = activeWorkspace?.gridMode || '1x1';
+  useEffect(() => {
+    window.electronAPI?.pty?.setBridge?.(bridgeOn);
+    // só liga/desliga o que foi persistido na abertura; o primer vai quando o usuário muda o switch
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // nome de cada terminal para as IAs se identificarem: "Aba · T2"
+  useEffect(() => {
+    const labels: Record<string, string> = {};
+    for (const ws of workspaces) ws.slotSessionIds.forEach((sid, i) => { if (sid) labels[sid] = `${ws.name} · T${i + 1}`; });
+    window.electronAPI?.pty?.setBridgeLabels?.(labels);
+  }, [workspaces]);
   const splitX = activeWorkspace?.splitX ?? 50;
   const splitY = activeWorkspace?.splitY ?? 50;
   const maximizedSlotIndex = activeWorkspace?.maximizedSlotIndex ?? null;
@@ -1804,7 +1889,8 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
 
       if (detectedType) {
         setTerminalSessions((prev) =>
-          prev.map((s) => (s.id === sessionId ? { ...s, type: detectedType, name: newTitle } : s))
+          // o título é o assunto da conversa e pode citar outra IA ("conversa com o antigravity"): terminal que já é uma IA mantém o tipo
+          prev.map((s) => (s.id === sessionId ? { ...s, type: AI_SESSION_TYPE.test(s.type) ? s.type : detectedType, name: newTitle } : s))
         );
       }
 
@@ -1847,6 +1933,7 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
   const viewerRef = useRef(viewer);
   viewerRef.current = viewer;
   const cliEditorInstanceRef = useRef<any>(null);
+  const [cliEditor, setCliEditor] = useState<any>(null);
   const [texCodeHidden, setTexCodeHidden] = useState(false);
   const [viewerCursor, setViewerCursor] = useState({ line: 1, col: 1, tabSize: 2, eol: 'LF' as 'LF' | 'CRLF' });
   const [viewerBlame, setViewerBlame] = useState('');
@@ -1949,11 +2036,11 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
       });
       const fsApi = window.electronAPI?.fs;
       try {
-        if (!opts?.isDiffMode && /\.(png|jpe?g|gif|webp|ico|bmp)$/i.test(name)) {
+        if (!opts?.isDiffMode && /\.(png|jpe?g|gif|webp|ico|bmp|pdf)$/i.test(name)) {
           const r = await fsApi?.readFileDataUrl?.(path, 20 * 1024 * 1024);
           setViewer((v) =>
             v?.path === path
-              ? { ...v, dataUrl: r?.dataUrl, error: r?.dataUrl ? undefined : r?.error || 'Não foi possível abrir a imagem' }
+              ? { ...v, dataUrl: r?.dataUrl, error: r?.dataUrl ? undefined : r?.error || 'Não foi possível abrir o arquivo' }
               : v
           );
         } else {
@@ -2275,7 +2362,7 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
   // sessões da aba aberta são "vistas": zera o estado delas e não anima mais
   {
     // só "vê" o terminal quem está com ele na tela (PRs, Actions, editor de arquivo ou outras abas do dock escondem o terminal)
-    const terminalOnScreen = !showPrDetail && !showActions && !previewDesignScreen && !viewer && !(cliDockTab !== 'terminal' && renderDockContent);
+    const terminalOnScreen = !browserOn && !showPrDetail && !showActions && !previewDesignScreen && !viewer && !(cliDockTab !== 'terminal' && renderDockContent);
     const viewedWs = terminalOnScreen ? workspaces.find((w) => w.id === activeWorkspaceId) : undefined;
     viewCtxRef.current = {
       viewed: new Set((viewedWs?.slotSessionIds || []).filter(Boolean) as string[]),
@@ -3540,6 +3627,8 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
       {/* 1. LEFT PANE: PAINEL LATERAL (ARQUIVOS / GIT / ISSUES / DESIGN)     */}
       {/* =================================================================== */}
       {!isExplorerCollapsed && (
+        // com o navegador aberto a barra lateral contrai (e expande ao voltar); o conteúdo mantém a largura para não reorganizar durante a animação
+        <div style={{ width: browserOn ? 0 : explorerWidth, height: '100%', flexShrink: 0, overflow: 'hidden', opacity: browserOn ? 0 : 1, transition: isDraggingExplorer ? 'none' : 'width 0.26s var(--ease-out), opacity 0.2s ease' }}>
         <div
           data-tour="cli-sidebar-pane"
           style={{
@@ -4861,12 +4950,13 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
 
           <div aria-hidden style={{ position: 'absolute', inset: 0, zIndex: 1, pointerEvents: 'none' }}><TerminalSkinOverlay skin={skinId} region="sidebar" /></div>
         </div>
+        </div>
       )}
 
       {/* =================================================================== */}
       {/* 2. SPLITTER RESIZER (DRAGGABLE)                                     */}
       {/* =================================================================== */}
-      {!isExplorerCollapsed && (
+      {!isExplorerCollapsed && !browserOn && (
         <div
           className={`resizer-col ${isDraggingExplorer ? 'dragging' : ''}`}
           onMouseDown={handleStartExplorerResize}
@@ -5087,7 +5177,7 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
             >
             {workspaces.map((ws) => {
               // a aba só fica ativa quando a área central mostra os terminais (não um arquivo, uma tela de design, um PR ou o painel do dock)
-              const centerIsTerminal = !showPrDetail && !showActions && !previewDesignScreen && !viewer && !(cliDockTab !== 'terminal' && renderDockContent);
+              const centerIsTerminal = !browserOn && !showPrDetail && !showActions && !previewDesignScreen && !viewer && !(cliDockTab !== 'terminal' && renderDockContent);
               const isActive = ws.id === activeWorkspaceId && centerIsTerminal;
               const isRenaming = renamingWorkspaceId === ws.id;
 
@@ -5158,6 +5248,7 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
                     setTabDrop(null);
                   }}
                   onClick={() => {
+                    setActiveBrowserId(null);
                     handleSelectWorkspace(ws.id);
                     setCliDockTab('terminal');
                     closeViewer();
@@ -5318,6 +5409,41 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
                       e.currentTarget.style.color = skinTk.textMuted;
                       e.currentTarget.style.opacity = isActive ? '0.8' : '0.4';
                     }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              );
+            })}
+            {browserTabs.map((bt) => {
+              const on = browserOn && activeBrowserId === bt.id;
+              return (
+                <div
+                  key={bt.id}
+                  data-on={on ? '1' : undefined}
+                  className="skin-tab"
+                  onClick={() => openBrowserTab(bt.url)}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      closeBrowserTab(bt.id);
+                    }
+                  }}
+                  title={bt.url}
+                  style={{ height: 28, padding: '0 6px', borderRadius: 6, background: on ? (isEffectiveDark ? hexToRgba(accentColor, 0.16) : hexToRgba(accentColor, 0.12)) : 'transparent', display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer', userSelect: 'none', width: 155, maxWidth: 155, flex: '0 1 auto', minWidth: 60, animation: 'dfTabIn 0.26s var(--ease-out)', transition: 'background 0.15s ease' }}
+                >
+                  <BrowserTabIcon favicon={bt.favicon} size={14} color={on ? accentColor : skinTk.textSecondary} />
+                  <span style={{ fontSize: 12, fontWeight: 400, color: on ? skinTk.textPrimary : skinTk.textSecondary, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flex: '1 1 auto' }}>{bt.title}</span>
+                  <button
+                    type="button"
+                    title="Fechar aba"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeBrowserTab(bt.id);
+                    }}
+                    style={{ background: 'transparent', border: 'none', color: skinTk.textMuted, padding: 2, borderRadius: 3, cursor: 'pointer', display: 'flex', alignItems: 'center', flexShrink: 0, opacity: on ? 0.8 : 0.4, transition: 'opacity 0.12s ease, color 0.12s ease' }}
+                    onMouseEnter={(e) => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.opacity = '1'; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.color = skinTk.textMuted; e.currentTarget.style.opacity = on ? '0.8' : '0.4'; }}
                   >
                     <X size={12} />
                   </button>
@@ -5679,55 +5805,68 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
               <SplitHintIcon mode={gridMode === '1x1' ? 'right' : gridMode === '1x2' ? 'bottom' : 'merge'} />
             </button>
 
-            {/* Clear Terminal */}
-            <button
-              type="button"
-              onClick={handleClearTerminal}
-              title="Limpar terminal ativo (clear)"
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: skinTk.textSecondary,
-                padding: '4px 6px',
-                borderRadius: 4,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = skinTk.textPrimary)}
-              onMouseLeave={(e) => (e.currentTarget.style.color = skinTk.textSecondary)}
-            >
-              <Eraser size={13} />
-            </button>
-
-            <div style={{ height: 16, width: 1, flexShrink: 0, background: isEffectiveDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.16)', margin: '0 2px' }} />
-
-            {/* Fechar Todos os Terminais (Apenas ícone vermelho) */}
-            <button
-              type="button"
-              onClick={() => setIsConfirmCloseAllOpen(true)}
-              title="Fechar todos os terminais"
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: '#ef4444',
-                padding: '4px 6px',
-                borderRadius: 5,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                transition: 'transform 140ms var(--ease-out), background-color 150ms ease, color 150ms ease',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = 'rgba(239, 68, 68, 0.14)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'transparent';
-              }}
-            >
-              <Trash2 size={13.5} color="#ef4444" />
-            </button>
+            {/* Mais ações do terminal: limpar, fechar todos e a comunicação entre as IAs */}
+            <div ref={termMenuRef} style={{ position: 'relative', display: 'flex' }}>
+              <button
+                type="button"
+                onClick={() => setTermMenuOpen((v) => !v)}
+                title="Mais ações dos terminais"
+                className="df-pressable"
+                style={{
+                  background: termMenuOpen || bridgeOn ? `${accentColor}22` : 'transparent',
+                  border: 'none',
+                  color: termMenuOpen || bridgeOn ? accentColor : skinTk.textSecondary,
+                  padding: '4px 6px',
+                  borderRadius: 5,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  transition: 'transform 140ms var(--ease-out), background-color 150ms ease, color 150ms ease',
+                }}
+              >
+                <MoreHorizontal size={15} />
+              </button>
+              {termMenuOpen && (
+                <div
+                  className="df-dropdown-menu df-popover-right"
+                  style={{ position: 'absolute', top: 'calc(100% + 4px)', right: 0, minWidth: 230, background: getFieldTokens(isEffectiveDark).dropdownMenuBg, border: getFieldTokens(isEffectiveDark).dropdownBorder, borderRadius: 8, boxShadow: 'none', padding: 4, display: 'flex', flexDirection: 'column', gap: 2, zIndex: 9999 }}
+                >
+                  {([
+                    { icon: <Eraser size={13} />, label: 'Limpar terminal ativo', danger: false, run: handleClearTerminal },
+                    { icon: <Trash2 size={13} />, label: 'Fechar todos os terminais', danger: true, run: () => setIsConfirmCloseAllOpen(true) },
+                  ]).map((o) => (
+                    <button
+                      key={o.label}
+                      type="button"
+                      className="df-row-interactive"
+                      onClick={() => {
+                        setTermMenuOpen(false);
+                        o.run();
+                      }}
+                      style={{ height: 28, padding: '0 10px', border: 'none', borderRadius: 6, background: 'transparent', color: o.danger ? '#ef4444' : skinTk.textPrimary, fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 8, textAlign: 'left', cursor: 'pointer' }}
+                      onMouseEnter={(e) => (e.currentTarget.style.background = o.danger ? 'rgba(239, 68, 68, 0.14)' : skinTk.hoverBg)}
+                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                    >
+                      <span style={{ display: 'flex' }}>{o.icon}</span>
+                      <span>{o.label}</span>
+                    </button>
+                  ))}
+                  <div style={{ height: 1, flexShrink: 0, background: isEffectiveDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)', margin: '2px 4px' }} />
+                  <div
+                    className="df-row-interactive"
+                    onClick={toggleBridge}
+                    title="As IAs abertos nos terminais passam a se enxergar e podem mandar prompts umas para as outras (comando aura-term)"
+                    style={{ height: 28, padding: '0 10px', borderRadius: 6, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 11.5, color: skinTk.textPrimary }}
+                    onMouseEnter={(e) => (e.currentTarget.style.background = skinTk.hoverBg)}
+                    onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                  >
+                    <span style={{ display: 'flex', color: skinTk.textSecondary }}><Workflow size={13} /></span>
+                    <span style={{ flex: 1 }}>Orquestração</span>
+                    <MiniSwitch checked={bridgeOn} onChange={toggleBridge} accentColor={accentColor} title={bridgeOn ? 'As IAs dos terminais conversam entre si' : 'Comunicação entre as IAs desligada'} />
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* Font Zoom Controls */}
             {onSetTerminalFontSize && (
@@ -5808,6 +5947,33 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
             />
           </div>
         )}
+        {viewer && !viewer.dataUrl && !viewer.isDiffMode && !browserOn && (
+          <CodeSelectionAi
+            editor={cliEditor}
+            filePath={viewer.path}
+            language={getFileLanguage(viewer.name)}
+            aiProviderId={selectedAiProvider || 'claude'}
+            aiName={(AI_PROVIDERS.find((p) => p.id === (selectedAiProvider || 'claude')) || AI_PROVIDERS[0]).name}
+            cwd={workspacePath}
+            isDark={isEffectiveDark}
+            accentColor={accentColor}
+          />
+        )}
+        {/* abas de navegador: todas ficam montadas (a página não recarrega ao trocar de aba) */}
+        <div style={{ flex: '1 1 0', minHeight: 0, minWidth: 0, display: browserOn ? 'flex' : 'none', flexDirection: 'column' }}>
+          {browserTabs.map((bt) => (
+            <BrowserView
+              key={bt.id}
+              tab={bt}
+              active={bt.id === activeBrowserId}
+              isDark={isEffectiveDark}
+              accentColor={accentColor}
+              tokens={{ textPrimary: themeTokens.textPrimary, textSecondary: themeTokens.textSecondary, textMuted: themeTokens.textMuted, bgCard: themeTokens.bgCard }}
+              onChange={(patch) => setBrowserTabs((prev) => patchTab(prev, bt.id, patch))}
+              inspector
+            />
+          ))}
+        </div>
         {!showPrDetail && !showActions && previewDesignScreen && (
           <div
             key={previewDesignScreen.id}
@@ -6131,7 +6297,7 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setMdPreview((v) => !v)}
-                    title={mdPreview ? 'Fechar visualização' : isTexFile(viewer.name) ? 'Visualizar LaTeX' : 'Visualizar Markdown'}
+                    title={mdPreview ? 'Fechar visualização' : isTexFile(viewer.name) ? 'Visualizar LaTeX' : isSvgFile(viewer.name) ? 'Visualizar SVG' : 'Visualizar Markdown'}
                     style={{
                       height: 28,
                       padding: '0 10px',
@@ -6287,6 +6453,8 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
             <div style={{ flex: '1 1 0', minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: themeTokens.textMuted, fontSize: 12 }}>
               {viewer.error ? (
                 <span>{viewer.error}</span>
+              ) : viewer.dataUrl && /\.pdf$/i.test(viewer.name) ? (
+                <PdfFrame dataUrl={viewer.dataUrl} title={viewer.name} />
               ) : viewer.dataUrl ? (
                 <img className="df-view-enter" src={viewer.dataUrl} alt={viewer.name} style={{ maxWidth: '90%', maxHeight: '90%', objectFit: 'contain' }} />
               ) : viewer.content === undefined ? (
@@ -6345,6 +6513,7 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
                     }}
                     onMount={(editor, monaco) => {
                       cliEditorInstanceRef.current = editor;
+                      setCliEditor(editor);
                       const sync = () => {
                         const pos = editor.getPosition();
                         const model = editor.getModel();
@@ -6382,6 +6551,16 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
                         tokens={{ textPrimary: themeTokens.textPrimary, textSecondary: themeTokens.textSecondary, textMuted: themeTokens.textMuted, bgCard: themeTokens.bgCard }}
                         codeHidden={texCodeHidden}
                         onToggleCode={() => setTexCodeHidden((v) => !v)}
+                      />
+                    </div>
+                  )}
+                  {mdPreview && isSvgFile(viewer.name) && (
+                    <div className="df-panel-enter-right" style={{ flex: '1 1 0', minWidth: 0, height: '100%', display: 'flex', borderLeft: `1px solid ${isEffectiveDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'}` }}>
+                      <SvgPreview
+                        content={viewer.content ?? ''}
+                        accentColor={accentColor}
+                        isDark={isEffectiveDark}
+                        tokens={{ textPrimary: themeTokens.textPrimary, textSecondary: themeTokens.textSecondary, textMuted: themeTokens.textMuted, bgCard: themeTokens.bgCard }}
                       />
                     </div>
                   )}
@@ -6426,7 +6605,7 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
             width: '100%',
             height: '100%',
             minHeight: 0,
-            display: showPrDetail || showActions || previewDesignScreen || viewer || (cliDockTab !== 'terminal' && renderDockContent) ? 'none' : 'flex',
+            display: browserOn || showPrDetail || showActions || previewDesignScreen || viewer || (cliDockTab !== 'terminal' && renderDockContent) ? 'none' : 'flex',
             overflow: 'hidden',
             position: 'relative',
             background: skinActive ? 'transparent' : isEffectiveDark ? '#0c0c0e' : '#ffffff',

@@ -228,6 +228,20 @@ export const LatexPreview: React.FC<Props> = ({ content, filePath, accentColor, 
     };
   }, []);
 
+  // com compilador, o PDF é a visualização: compila ao abrir e recompila (com pausa) quando o texto muda
+  const lastCompiled = useRef<string | null>(null);
+  const compileRef = useRef(compile);
+  compileRef.current = compile;
+  useEffect(() => {
+    if (!engine || compiling || lastCompiled.current === content) return;
+    const t = setTimeout(() => {
+      lastCompiled.current = content;
+      compileRef.current();
+    }, pdfUrl || log ? 1500 : 0);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine, content, compiling]);
+
   // paginação: mede cada bloco fora da tela e distribui em folhas A4 (título e seção não ficam sozinhos no fim da folha)
   useEffect(() => {
     if (mode !== 'preview' || slides) return;
@@ -374,7 +388,7 @@ export const LatexPreview: React.FC<Props> = ({ content, filePath, accentColor, 
     }
   };
 
-  const compile = async () => {
+  async function compile() {
     if (compiling) return;
     setCompiling(true);
     setLog(null);
@@ -398,7 +412,7 @@ export const LatexPreview: React.FC<Props> = ({ content, filePath, accentColor, 
     } finally {
       setCompiling(false);
     }
-  };
+  }
 
   const seg = (id: 'preview' | 'pdf', label: string, icon: React.ReactNode) => (
     <button
@@ -426,8 +440,8 @@ export const LatexPreview: React.FC<Props> = ({ content, filePath, accentColor, 
             <Code2 size={12} />
           </button>
         )}
-        {seg('preview', 'Prévia', <Eye size={11} />)}
-        {engine !== null && seg('pdf', 'PDF', <FileText size={11} />)}
+        {engine === null && seg('preview', 'Prévia', <Eye size={11} />)}
+        {engine ? seg('pdf', 'PDF', <FileText size={11} />) : null}
         <span style={{ flex: 1 }} />
         {mode === 'preview' && (
           <>
@@ -474,7 +488,7 @@ export const LatexPreview: React.FC<Props> = ({ content, filePath, accentColor, 
       </div>
       <style>{STYLE}</style>
       {exportMsg && <div style={{ padding: '4px 10px', fontSize: 11, color: '#ef4444', background: isDark ? 'rgba(239,68,68,0.1)' : 'rgba(239,68,68,0.08)', flexShrink: 0 }}>{exportMsg}</div>}
-      {mode === 'preview' ? (
+      {mode === 'preview' && engine === null ? (
         <div ref={areaRef} className="tex-pages" style={{ ...docVars, flex: '1 1 0', minHeight: 0, overflow: 'auto', padding: 12, background: isDark ? '#2b2c2f' : '#d9dce1' }}>
           <div ref={flowRef} className="tex-flow tex-body" />
           <div style={{ zoom: z, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>

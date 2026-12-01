@@ -58,7 +58,7 @@ import {
   GeminiIcon,
   OllamaIcon,
   CodexIcon,
-  AuraDevIcon,
+  AuraMarkIcon,
 } from './icons/AiProviderIcons';
 import { AI_PROVIDERS as SYSTEM_AI_PROVIDERS } from '../constants/ai';
 import { ConfirmDeleteModal } from './modals/ConfirmDeleteModal';
@@ -8087,7 +8087,7 @@ Pergunta do usuário: ${question}`;
       { id: 'global-logs', label: 'Ver Execuções', icon: <Activity size={14} />, onSelect: () => setActiveTab('logs') },
       { id: 'global-canvas', label: 'Voltar ao Canvas', icon: <Layers size={14} />, onSelect: () => setActiveTab('canvas') },
       { id: 'global-attention', label: 'Ir para próximo agente aguardando atenção', icon: <AlertCircle size={14} />, onSelect: () => handleFocusNextAttention() },
-      { id: 'global-maestro', label: isMaestroOpen ? 'Fechar Maestro' : 'Abrir Maestro', sublabel: 'orquestrador inteligente de fluxos e agentes', icon: <AuraDevIcon size={14} />, onSelect: () => setIsMaestroOpen((prev) => !prev) },
+      { id: 'global-maestro', label: isMaestroOpen ? 'Fechar Maestro' : 'Abrir Maestro', sublabel: 'orquestrador inteligente de fluxos e agentes', icon: <AuraMarkIcon size={14} />, onSelect: () => setIsMaestroOpen((prev) => !prev) },
       { id: 'global-flutter', label: 'Rodar app Flutter (preview web)', sublabel: 'flutter run -d web-server', icon: <Globe size={14} />, onSelect: () => handleRunFlutterWeb() },
       ...(isMacOS
         ? [{ id: 'global-simulator', label: 'Rodar Simulador iOS (macOS)', sublabel: 'captura ao vivo do Simulator.app', icon: <Globe size={14} />, onSelect: () => handleOpenSimulatorCapture() }]
@@ -8415,7 +8415,7 @@ Pergunta do usuário: ${question}`;
               cursor: 'pointer',
             }}
           >
-            <AuraDevIcon size={14} />
+            <AuraMarkIcon size={14} />
             <span>Maestro</span>
           </button>
 
@@ -11118,7 +11118,13 @@ Pergunta do usuário: ${question}`;
         onAddNode={handleAddNode}
         onConnectNodes={handleConnectNodes}
         onUpdateNode={handleUpdateNode}
-        onDeleteNode={(node) => setNodeToDelete(node)}
+        onDeleteNodes={(targets) => setNodesToDelete(targets)}
+        onDisconnectEdges={(ids) => {
+          const set = new Set(ids);
+          const found = edges.filter((e) => set.has(e.id)).length;
+          if (found) setEdges((prev) => prev.filter((e) => !set.has(e.id)));
+          return found;
+        }}
         onRunWorkflow={executeWorkflow}
         onOpenUrl={handleMaestroOpenUrl}
         onOpenProject={handleMaestroOpenProject}

@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   pty: {
     setResume: (id: string, resume: string) => ipcRenderer.invoke('pty:set-resume', { id, resume }),
+    setBridge: (enabled: boolean) => ipcRenderer.invoke('bridge:set', { enabled }),
+    setBridgeLabels: (labels: Record<string, string>) => ipcRenderer.invoke('bridge:labels', { labels }),
     create: (id: string, type: string, cwd: string, cols: number, rows: number, accentColor?: string, extraOptions?: any) =>
       ipcRenderer.invoke('pty:create', { id, type, cwd, cols, rows, accentColor, extraOptions }),
     writePrompt: (id: string, prompt: string) =>
@@ -328,6 +330,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
     savePdf: (payload: { pdfPath: string; defaultName: string }) => ipcRenderer.invoke('latex:savePdf', payload),
     printPdf: (payload: { defaultName: string }) => ipcRenderer.invoke('latex:printPdf', payload),
   },
+  passwords: {
+    available: () => ipcRenderer.invoke('passwords:available'),
+    list: (origin?: string) => ipcRenderer.invoke('passwords:list', { origin }),
+    check: (origin: string, username: string, password: string) => ipcRenderer.invoke('passwords:check', { origin, username, password }),
+    save: (origin: string, username: string, password: string) => ipcRenderer.invoke('passwords:save', { origin, username, password }),
+    reveal: (id: string) => ipcRenderer.invoke('passwords:reveal', { id }),
+    remove: (id: string) => ipcRenderer.invoke('passwords:remove', { id }),
+    never: (origin: string) => ipcRenderer.invoke('passwords:never', { origin }),
+  },
+  browser: {
+    emulate: (id: number, preset: { w: number; h: number; dpr: number; mobile: boolean; ua?: string } | null) =>
+      ipcRenderer.invoke('browser:emulate', { id, preset }),
+  },
   shell: {
     exec: (command: string, cwd?: string) =>
       ipcRenderer.invoke('shell:exec', { command, cwd }),
@@ -337,6 +352,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('shell:openInSystemTerminal', { command, cwd }),
     showItemInFolder: (itemPath: string) =>
       ipcRenderer.invoke('shell:showItemInFolder', { itemPath }),
+    onOpenBrowserTab: (cb: (url: string) => void) => {
+      const h = (_e: unknown, url: string) => cb(url);
+      ipcRenderer.on('browser:open-tab', h);
+      return () => ipcRenderer.removeListener('browser:open-tab', h);
+    },
   },
 
   // Git & GitHub Integration

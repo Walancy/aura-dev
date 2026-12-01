@@ -30,6 +30,14 @@ export interface MaestroDeleteNodeAction {
   nodeId: string;
 }
 
+export interface MaestroDisconnectNodesAction {
+  action: 'disconnect_nodes';
+  /** id da conexão (campo "id" em "Conexões existentes"); ou então os dois nós ligados por ela */
+  edgeId?: string;
+  from?: string;
+  to?: string;
+}
+
 export interface MaestroRunWorkflowAction {
   action: 'run_workflow';
 }
@@ -51,6 +59,7 @@ export type MaestroAction =
   | MaestroConnectNodesAction
   | MaestroUpdateNodeAction
   | MaestroDeleteNodeAction
+  | MaestroDisconnectNodesAction
   | MaestroRunWorkflowAction
   | MaestroOpenUrlAction
   | MaestroOpenProjectAction;

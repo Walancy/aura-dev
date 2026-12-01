@@ -43,6 +43,45 @@ function jsonLines(text: string): any[] {
 const textOf = (content: any): string =>
   typeof content === 'string' ? content : Array.isArray(content) ? content.map((c) => (typeof c === 'string' ? c : c?.text || '')).join(' ') : '';
 
+// O Claude Code abre a conversa com linhas enormes (anexos de 200 KB+) antes da primeira mensagem: o título vem de um trecho
+// bem maior do começo do arquivo, lido uma única vez por conversa (a primeira mensagem não muda), e o ai-title, do fim.
+const claudeFirstUser = new Map<string, string>();
+function firstUserOf(file: string): string {
+  const hit = claudeFirstUser.get(file);
+  if (hit !== undefined) return hit;
+  let found = '';
+  for (const bytes of [512 * 1024, 4 * 1024 * 1024]) {
+    for (const d of jsonLines(readHead(file, bytes))) {
+      if (d.type === 'user' && !d.isMeta) {
+        const t = textOf(d.message?.content);
+        if (!isNoise(t)) {
+          found = t;
+          break;
+        }
+      }
+    }
+    if (found) break;
+  }
+  if (found) claudeFirstUser.set(file, found);
+  return found;
+}
+
+function readTail(file: string, bytes = 256 * 1024): string {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const start = Math.max(0, size - bytes);
+    const buf = Buffer.alloc(size - start);
+    fs.readSync(fd, buf, 0, buf.length, start);
+    return buf.toString('utf8');
+  } catch {
+    return '';
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+}
+
 function listClaude(cwd: string): AiSessionInfo[] {
   const dir = path.join(HOME, '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
   if (!fs.existsSync(dir)) return [];
@@ -54,15 +93,10 @@ function listClaude(cwd: string): AiSessionInfo[] {
   const out: AiSessionInfo[] = [];
   for (const { f, m } of files) {
     if (out.length >= LIMIT) break;
-    let title = '';
+    const file = path.join(dir, f);
+    const title = firstUserOf(file);
     let aiTitle = '';
-    for (const d of jsonLines(readHead(path.join(dir, f), 96 * 1024))) {
-      if (d.type === 'ai-title' && d.aiTitle) aiTitle = d.aiTitle;
-      if (!title && d.type === 'user' && !d.isMeta) {
-        const t = textOf(d.message?.content);
-        if (!isNoise(t)) title = t;
-      }
-    }
+    for (const d of jsonLines(readTail(file))) if (d.type === 'ai-title' && d.aiTitle) aiTitle = d.aiTitle;
     if (!title && !aiTitle) continue; // sessão sem nenhuma mensagem real
     out.push({ id: f.replace(/\.jsonl$/, ''), title: noteTitle(aiTitle || title), updatedAt: m });
   }

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowDownToLine, ArrowRight, Check, CheckCircle2, ChevronDown, CircleDashed, GitMerge, XCircle, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Loader2, MessageSquare, RefreshCw, Search, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { relativeTime } from '../team/teamTypes';
+import { useRepoPulse } from '../../utils/repoPulse';
 import { getCachedPulls, refreshPulls, subscribePulls, type PullListData } from './pullListStore';
 import { getFieldTokens } from '../../utils/fieldTokens';
 import { hexToRgba } from '../../utils/color';
@@ -153,6 +154,8 @@ export const PullRequestsList: React.FC<Props> = ({ isActive, repoFullName = '',
     const t = setInterval(() => !document.hidden && load(), 60000);
     return () => clearInterval(t);
   }, [isActive, load, repoFullName]);
+
+  useRepoPulse(repoFullName, isActive, () => load());
 
   const authors = useMemo(() => Array.from(new Set((data?.items || []).map((i) => i.author).filter(Boolean) as string[])), [data]);
 

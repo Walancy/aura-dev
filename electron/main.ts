@@ -1,7 +1,9 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, nativeImage, desktopCapturer, session, Menu } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, nativeImage, desktopCapturer, session, Menu, webContents } from 'electron';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
+import { AiBridgeService } from './ai-bridge-service';
+import { PasswordsService } from './passwords-service';
 import { NativePtyService } from './pty-service';
 import { NativeFileSystemService } from './fs-service';
 import { NativeProjectsService } from './projects-service';
@@ -91,6 +93,14 @@ for (const key of Object.keys(process.env)) {
 let mainWindow: BrowserWindow | null = null;
 
 const ptyService = new NativePtyService();
+const aiBridge = new AiBridgeService({
+  getSessions: () => ptyService.getRunningSessions(),
+  writePrompt: (id, prompt) => ptyService.writePrompt(id, prompt),
+  runPrompt: (id, prompt, timeoutMs) => ptyService.askPrompt(id, prompt, timeoutMs),
+  getHistory: (id) => ptyService.getHistory(id),
+});
+ptyService.bridge = aiBridge;
+aiBridge.start().catch((e) => console.warn('[AI bridge] falhou ao iniciar:', e));
 const fsService = new NativeFileSystemService();
 const projectsService = new NativeProjectsService();
 // stdout/stderr podem fechar (o app foi iniciado por um terminal que depois foi fechado): sem isto, um console.log vira "write EIO" e derruba o processo principal
@@ -155,7 +165,10 @@ function createWindow() {
     delete (webPreferences as any).preloadURL;
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
     const isAllowed =
+      // abas de navegador do app: partição própria, sem acesso ao Node nem ao preload
+      (params.partition === 'persist:aura-browser' && /^(https?:\/\/|about:blank)/i.test(params.src)) ||
       /^https:\/\/([a-z0-9-]+\.)*penpot\.app(\/|$)/i.test(params.src) ||
       /^http:\/\/localhost:9001(\/|$)/i.test(params.src) ||
       // Previews locais (ex: Flutter web-server) rodando em localhost/127.0.0.1
@@ -163,6 +176,14 @@ function createWindow() {
     if (!isAllowed) {
       params.src = 'about:blank';
     }
+  });
+
+  // links que abrem janela nova dentro de uma aba de navegador do app viram outra aba
+  mainWindow.webContents.on('did-attach-webview', (_event, contents) => {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) mainWindow?.webContents.send('browser:open-tab', url);
+      return { action: 'deny' };
+    });
   });
 
   if (process.platform === 'darwin' && appIconImage && app.dock) {
@@ -334,6 +355,17 @@ ipcMain.handle('pty:setAccentColor', (_event, { accentColor }) => {
   } catch (err: any) {
     return { success: false, error: err?.message || String(err) };
   }
+});
+
+// Comunicação entre as IAs dos terminais (switch "Orquestração" do CLI): liga/desliga e, ao ligar, apresenta o aura-term às IAs abertas
+ipcMain.handle('bridge:set', async (_e, { enabled }: { enabled: boolean }) => {
+  aiBridge.enabled = Boolean(enabled);
+  aiBridge.syncGeminiRule();
+  return { success: true, supported: process.platform !== 'win32' };
+});
+ipcMain.handle('bridge:labels', (_e, { labels }: { labels: Record<string, string> }) => {
+  aiBridge.setLabels(labels || {});
+  return true;
 });
 
 ipcMain.handle('pty:getHistoryWithSeq', (_event, { id }) => ptyService.getHistoryWithSeq(id));
@@ -892,12 +924,50 @@ ipcMain.handle('fs:readFileDataUrl', (_event, { filePath, maxBytes }: { filePath
     const st = fs.statSync(filePath);
     if (!st.isFile() || st.size > (maxBytes || 900000)) return { error: 'arquivo grande demais' };
     const ext = path.extname(filePath).slice(1).toLowerCase();
-    const mime: Record<string, string> = { svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', ico: 'image/x-icon' };
+    const mime: Record<string, string> = { svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', ico: 'image/x-icon', bmp: 'image/bmp', pdf: 'application/pdf' };
     if (!mime[ext]) return { error: 'tipo não suportado' };
     return { dataUrl: `data:${mime[ext]};base64,${fs.readFileSync(filePath).toString('base64')}` };
   } catch (err: any) {
     return { error: err?.message || 'falha ao ler' };
   }
+});
+
+// Senhas dos logins das abas de navegador (cifradas com o cofre do sistema)
+const passwordsService = new PasswordsService();
+const originOf = (u: unknown) => {
+  try {
+    const o = new URL(String(u));
+    return /^https?:$/.test(o.protocol) ? o.origin : '';
+  } catch {
+    return '';
+  }
+};
+ipcMain.handle('passwords:available', () => passwordsService.available());
+ipcMain.handle('passwords:list', (_e, { origin }: { origin?: string }) => passwordsService.list(origin ? originOf(origin) : undefined));
+ipcMain.handle('passwords:check', (_e, { origin, username, password }: { origin: string; username: string; password: string }) => passwordsService.check(originOf(origin), String(username || ''), String(password || '')));
+ipcMain.handle('passwords:save', (_e, { origin, username, password }: { origin: string; username: string; password: string }) => passwordsService.save(originOf(origin), String(username || ''), String(password || '')));
+ipcMain.handle('passwords:reveal', (_e, { id }: { id: string }) => passwordsService.reveal(String(id)));
+ipcMain.handle('passwords:remove', (_e, { id }: { id: string }) => passwordsService.remove(String(id)));
+ipcMain.handle('passwords:never', (_e, { origin }: { origin: string }) => passwordsService.never(originOf(origin)));
+
+// Simulação de dispositivo nas abas de navegador do app: tamanho de tela, toque, densidade de pixels e user agent
+const emulatedDefaultUa = new Map<number, string>();
+ipcMain.handle('browser:emulate', (_event, { id, preset }: { id: number; preset: { w: number; h: number; dpr: number; mobile: boolean; ua?: string } | null }) => {
+  const wc = webContents.fromId(id);
+  if (!wc || wc.getType() !== 'webview') return { success: false };
+  if (!emulatedDefaultUa.has(id)) {
+    emulatedDefaultUa.set(id, wc.getUserAgent());
+    wc.once('destroyed', () => emulatedDefaultUa.delete(id));
+  }
+  if (!preset) {
+    wc.disableDeviceEmulation();
+    wc.setUserAgent(emulatedDefaultUa.get(id) || wc.getUserAgent());
+    return { success: true };
+  }
+  const size = { width: Math.round(preset.w), height: Math.round(preset.h) };
+  wc.setUserAgent(preset.ua || emulatedDefaultUa.get(id) || wc.getUserAgent());
+  wc.enableDeviceEmulation({ screenPosition: preset.mobile ? 'mobile' : 'desktop', screenSize: size, viewPosition: { x: 0, y: 0 }, deviceScaleFactor: preset.dpr, viewSize: size, scale: 1 });
+  return { success: true };
 });
 
 ipcMain.handle('fs:readFile', (_event, { filePath }) => {

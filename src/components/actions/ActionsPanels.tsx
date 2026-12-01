@@ -544,6 +544,7 @@ export const ActionsView: React.FC<ViewProps> = ({ isActive, repoFullName = '', 
           isDark={isEffectiveDark}
           accentColor={accentColor}
           accentContrastText={accentContrastText}
+          aiProviderId={aiProviderId}
           onClose={() => setRunOpen(false)}
           onDone={() => {
             setRunOpen(false);
@@ -726,14 +727,34 @@ const RunWorkflowModal: React.FC<{
   accentContrastText: string;
   onClose: () => void;
   onDone: () => void;
+  aiProviderId?: string;
   onToast: (m: string) => void;
-}> = ({ owner, repo, workflow, isDark, accentColor, accentContrastText, onClose, onDone, onToast }) => {
+}> = ({ owner, repo, workflow, isDark, accentColor, accentContrastText, aiProviderId, onClose, onDone, onToast }) => {
   const pc = popupColors(isDark);
   const [branches, setBranches] = useState<string[]>([]);
   const [ref, setRef] = useState('');
   const [meta, setMeta] = useState<{ dispatchable: boolean; inputs: Array<{ name: string; description: string; default: string; required: boolean; type: string; options: string[] }> } | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+
+  const suggestTag = async (name: string) => {
+    setSuggesting(true);
+    try {
+      const { tags, commits } = await ghSettings<{ tags: string[]; commits: string[] }>('releaseContext', { owner, repo, ref });
+      if (!tags.length) throw new Error('Este repositório ainda não tem tags para seguir como padrão.');
+      const prompt = `Você define o nome da próxima tag de release deste repositório.\nÚltimas tags (da mais nova para a mais antiga): ${tags.join(', ')}.\nCommits desde a última tag:\n${commits.map((c) => `- ${c}`).join('\n') || '- (nenhum)'}\n\nSiga exatamente o padrão das tags anteriores (prefixo, formato e separadores). Se for versionamento semântico: correções viram patch, funcionalidades novas viram minor, mudanças que quebram compatibilidade viram major. Responda somente com o nome da tag, sem aspas, crases ou explicação.`;
+      const res: any = await window.electronAPI.ai.prompt(prompt, '', undefined, aiProviderId, 120000);
+      const out = String(typeof res === 'string' ? res : res?.response || '').trim().split('\n').pop() || '';
+      const tag = out.replace(/[`"'\s]/g, '');
+      if (!/^[\w][\w.+-]{0,60}$/.test(tag)) throw new Error('A IA não devolveu uma tag válida.');
+      setValues((v) => ({ ...v, [name]: tag }));
+    } catch (e: any) {
+      onToast(`Não foi possível gerar a tag: ${e.message}`);
+    } finally {
+      setSuggesting(false);
+    }
+  };
 
   useEffect(() => {
     ghSettings<Array<{ name: string }>>('listBranches', { owner, repo })
@@ -792,7 +813,14 @@ const RunWorkflowModal: React.FC<{
             ) : i.options.length ? (
               <select value={values[i.name] || ''} onChange={(e) => setValues((v) => ({ ...v, [i.name]: e.target.value }))} style={inputStyle}>{i.options.map((o) => <option key={o} value={o}>{o}</option>)}</select>
             ) : (
-              <input value={values[i.name] || ''} onChange={(e) => setValues((v) => ({ ...v, [i.name]: e.target.value }))} style={inputStyle} />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input value={values[i.name] || ''} onChange={(e) => setValues((v) => ({ ...v, [i.name]: e.target.value }))} style={{ ...inputStyle, flex: 1, minWidth: 0 }} />
+                {/^(tag|version)/i.test(i.name) && (
+                  <button type="button" className="df-pressable" title="Gerar a próxima tag com IA, seguindo o padrão das últimas" disabled={suggesting || !ref} onClick={() => suggestTag(i.name)} style={{ height: 30, border: 'none', borderRadius: 6, padding: '0 10px', background: pc.hover, color: pc.text, fontSize: 12.5, cursor: suggesting || !ref ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
+                    {suggesting ? <Loader2 size={13} className="spin-animate" color={accentColor} /> : aiProviderId ? renderAiIcon(aiProviderId, 13) : <Sparkles size={13} color={accentColor} />} Gerar com IA
+                  </button>
+                )}
+              </div>
             )}
           </label>
         ))}

@@ -1535,6 +1535,8 @@ class GithubAuthService {
   // Time: visão consolidada de pessoas, times, PRs e commits de um repositório
   // ---------------------------------------------------------------------------
 
+  private pulseEtags = new Map<string, string>();
+
   private async ghGet(url: string): Promise<{ ok: boolean; status: number; data: any; message?: string }> {
     const res = await this.authedFetch(url, { headers: { Accept: 'application/vnd.github+json' } });
     if (!res.ok) {
@@ -1863,6 +1865,21 @@ class GithubAuthService {
           );
         }
         return [...out.values()];
+      }
+      case 'repoPulse': {
+        // checagem barata de mudança: GET condicional (If-None-Match); 304 não gasta limite da API e vem em milissegundos
+        let changed = false;
+        for (const path of ['/issues?state=all&sort=updated&direction=desc&per_page=1', '/pulls?state=all&sort=updated&direction=desc&per_page=1']) {
+          const url = this.repoUrl(owner, repo, path);
+          const prev = this.pulseEtags.get(url);
+          const res = await this.authedFetch(url, { headers: { Accept: 'application/vnd.github+json', ...(prev ? { 'If-None-Match': prev } : {}) } });
+          if (res.status === 304) continue;
+          if (!res.ok) throw new Error(`GitHub API respondeu ${res.status}`);
+          const etag = res.headers.get('etag');
+          if (etag) this.pulseEtags.set(url, etag);
+          if (prev) changed = true;
+        }
+        return { changed };
       }
       case 'listPulls': {
         // PRs do repositório para o seletor de "Development" (abertos primeiro)
@@ -2471,6 +2488,15 @@ class GithubAuthService {
         return this.ghSend('PUT', this.repoUrl(owner, repo, '/topics'), { names: p.names });
       case 'listBranches':
         return (await this.ghGetOrThrow(this.repoUrl(owner, repo, '/branches?per_page=100'))).map((b: any) => ({ name: b.name, protected: b.protected }));
+      case 'releaseContext': {
+        const tags = (await this.ghGetOrThrow(this.repoUrl(owner, repo, '/tags?per_page=12'))).map((t: any) => t.name as string);
+        let commits: string[] = [];
+        if (tags[0]) {
+          const r = await this.ghGet(this.repoUrl(owner, repo, `/compare/${enc(tags[0])}...${enc(p.ref || 'main')}`));
+          if (r.ok) commits = (r.data?.commits || []).slice(-40).map((c: any) => String(c.commit?.message || '').split('\n')[0]);
+        }
+        return { tags, commits };
+      }
       case 'getBranchProtection': {
         const r = await this.ghGet(this.repoUrl(owner, repo, `/branches/${enc(p.branch)}/protection`));
         if (r.status === 404) return null;
