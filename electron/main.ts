@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { AiBridgeService } from './ai-bridge-service';
 import { PasswordsService } from './passwords-service';
+import { NotebookService } from './notebook-service';
 import { NativePtyService } from './pty-service';
 import { NativeFileSystemService } from './fs-service';
 import { NativeProjectsService } from './projects-service';
@@ -931,6 +932,21 @@ ipcMain.handle('fs:readFileDataUrl', (_event, { filePath, maxBytes }: { filePath
     return { error: err?.message || 'falha ao ler' };
   }
 });
+
+// Kernels de Python dos notebooks (.ipynb)
+const notebookService = new NotebookService(
+  (id, event) => mainWindow?.webContents.send('nb:event', { id, ...event }),
+  () => getCleanEnv(),
+  () => path.join(app.getPath('userData'), 'notebook'),
+);
+ipcMain.handle('nb:pythons', (_e, { cwd }: { cwd: string }) => notebookService.pythons(String(cwd || os.homedir())));
+ipcMain.handle('nb:installPython', () => notebookService.installPython());
+ipcMain.handle('nb:createVenv', (_e, { cwd, python }: { cwd: string; python: string }) => notebookService.createVenv(String(cwd), String(python)));
+ipcMain.handle('nb:start', (_e, { id, python, cwd }: { id: string; python: string; cwd: string }) => notebookService.start(String(id), String(python), String(cwd || os.homedir())));
+ipcMain.handle('nb:execute', (_e, { id, cell, code }: { id: string; cell: string; code: string }) => notebookService.execute(String(id), String(cell), String(code)));
+ipcMain.handle('nb:interrupt', (_e, { id }: { id: string }) => notebookService.interrupt(String(id)));
+ipcMain.handle('nb:status', (_e, { id }: { id: string }) => notebookService.status(String(id)));
+ipcMain.handle('nb:shutdown', (_e, { id }: { id: string }) => notebookService.shutdown(String(id)));
 
 // Senhas dos logins das abas de navegador (cifradas com o cofre do sistema)
 const passwordsService = new PasswordsService();
@@ -2961,6 +2977,7 @@ app.on('before-quit', () => {
   for (const run of Array.from(activeDirectCliRuns.values())) { try { run.cancel(); } catch {} }
   try { flutterService.stopAll(); } catch {}
   try { ptyService.killAll(); } catch {}
+  try { notebookService.shutdownAll(); } catch {}
 });
 
 app.on('window-all-closed', () => {

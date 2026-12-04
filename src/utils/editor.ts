@@ -135,6 +135,7 @@ export function getFileLanguage(fileName: string): string {
     case 'mjs':
       return 'javascript';
     case 'json':
+    case 'ipynb':
       return 'json';
     case 'html':
       return 'html';
@@ -163,6 +164,10 @@ export function isTexFile(fileName: string): boolean {
 
 export function isSvgFile(fileName: string): boolean {
   return /\.svg$/i.test(fileName);
+}
+
+export function isNotebookFile(fileName: string): boolean {
+  return /\.ipynb$/i.test(fileName);
 }
 
 /** Arquivos com pré-visualização ao lado (Markdown, LaTeX e SVG). */

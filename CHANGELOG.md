@@ -11,6 +11,28 @@ Formato de cada versão (a regra completa está em `AGENTS.md`):
 
 ## [Não lançado]
 
+### Novidades
+
+### Melhorias
+
+### Correções
+
+## [1.7.0] - 2026-12-04
+
+### Novidades
+
+- **Notebooks do Jupyter com execução, como no Colab e no VS Code**: ao abrir um arquivo .ipynb no IDE ou no CLI, ele abre no editor de células: código com cores e editor completo, células de texto em Markdown, botão de executar em cada célula (Ctrl+Enter executa, Shift+Enter executa e avança), Executar tudo, interromper, reiniciar e limpar saídas. O código roda num Python de verdade, com as variáveis mantidas entre as células, e as saídas (texto, erros, tabelas do pandas, gráficos do matplotlib e imagens) aparecem abaixo da célula e ficam salvas no arquivo. Dá para criar, mover, duplicar, excluir e trocar o tipo das células, com os atalhos do Jupyter (A, B, DD, M, Y), escolher o Python numa lista com a origem de cada um (.venv do projeto, Homebrew, Sistema), criar um ambiente .venv no projeto, instalar ou atualizar o Python pelo próprio app e abrir o arquivo como JSON.
+
+### Melhorias
+
+- **Ícone de atualização com bolinha**: quando há versão nova, o ícone ao lado da sua foto agora é um download com uma bolinha vermelha, no lugar do brilho.
+- **Barra lateral fica aberta com o navegador**: ao abrir uma página no app, a barra lateral esquerda não fecha mais sozinha. Ela só recolhe quando você clica no ícone de recolher, e contrai e expande com animação.
+
+### Correções
+
+- **Sem aba de navegador repetida**: abrir de novo o link de um site que já está aberto no app volta para a aba dele, mesmo que você tenha navegado para outra página, em vez de criar uma segunda aba igual.
+- **Texto legível nos terminais do tema claro**: no tema claro, textos de cores claras (azul, ciano, cinza esmaecido) quase sumiam sobre o fundo dos terminais do CLI. Agora o app garante contraste suficiente em qualquer texto, inclusive nos terminais coloridos pela cor da IA.
+
 ## [1.6.0] - 2026-12-01
 
 ### Melhorias

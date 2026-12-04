@@ -62,6 +62,7 @@ import {
   Check,
   RotateCcw,
   Eye,
+  NotebookText,
   GitPullRequest,
   GitPullRequestArrow,
   PlayCircle,
@@ -91,7 +92,7 @@ import { BrowserView } from './components/browser/BrowserView';
 import { SiteIcon } from './components/browser/SiteIcon';
 import { BrowserTabIcon } from './components/browser/BrowserTabIcon';
 import { OpenLinkPopup } from './components/browser/OpenLinkPopup';
-import { newBrowserTab, patchTab, type BrowserTab } from './components/browser/browserTabs';
+import { newBrowserTab, patchTab, sameOrigin, type BrowserTab } from './components/browser/browserTabs';
 import { FileIcon, FolderIcon } from './components/FileIcon';
 import { PromptEditor, PromptEditorRef } from './components/PromptEditor';
 import { SidebarPanels } from './components/ide/SidebarPanels';
@@ -168,9 +169,10 @@ import { MiniSwitch } from './components/ui/MiniSwitch';
 import { detectDevCommand, detectPackageManager, listScripts, otherCommands, scriptCommand, PACKAGE_MANAGERS, type PackageManager } from './utils/devCommand';
 import { computeDailyBudget, parseResetTimestamp, type DailyBudget } from './utils/dailyBudget';
 import { planChecks, parseTscOutput, parseEslintJson, parseOxlintJson, type CheckResult } from './utils/projectCheck';
-import { extractDocumentSymbols, getFileLanguage, isMarkdownFile, isPreviewableFile, isSvgFile, isTexFile } from './utils/editor';
+import { extractDocumentSymbols, getFileLanguage, isMarkdownFile, isNotebookFile, isPreviewableFile, isSvgFile, isTexFile } from './utils/editor';
 import { LatexPreview } from './components/ide/LatexPreview';
 import { SvgPreview } from './components/ide/SvgPreview';
+import { NotebookEditor } from './components/notebook/NotebookEditor';
 import { CodeSelectionAi } from './components/ide/CodeSelectionAi';
 import type { DocumentSymbol } from './utils/editor';
 import { NativeXTerm } from './components/NativeXTerm';
@@ -2933,6 +2935,8 @@ export const App: React.FC = () => {
   });
   // Markdown "Open Preview to the Side" (VS Code style, per-filetype editor action)
   const [showMarkdownPreview, setShowMarkdownPreview] = useState<boolean>(false);
+  // notebooks abertos como JSON (por padrão abrem no editor de células)
+  const [nbRawFiles, setNbRawFiles] = useState<string[]>([]);
   const [texCodeHidden, setTexCodeHidden] = useState<boolean>(false);
   // Split Editor and More Actions menu states
   const [isEditorSplit, setIsEditorSplit] = useState<boolean>(false);
@@ -5609,6 +5613,9 @@ export const App: React.FC = () => {
     }
   }, [openFiles, activeFileId]);
 
+  const handleSaveActiveFileRef = useRef(handleSaveActiveFile);
+  handleSaveActiveFileRef.current = handleSaveActiveFile;
+
   // Generates a commit message from the repo's diff using the AI provider
   // currently selected in the AI chat panel (Source Control "Generate" button)
   const handleGenerateCommitMessage = async (repoDir: string): Promise<string> => {
@@ -6171,10 +6178,10 @@ export const App: React.FC = () => {
   const [ideBrowserId, setIdeBrowserId] = useState<string | null>(null);
   const [previewTabActive, setPreviewTabActive] = useState(false);
   const [linkChoice, setLinkChoice] = useState<{ url: string; anchor: HTMLElement } | null>(null);
-  const [cliBrowserRequest, setCliBrowserRequest] = useState<{ url: string; nonce: number } | null>(null);
+  const [cliBrowserRequest, setCliBrowserRequest] = useState<{ url: string; nonce: number; reuse?: boolean } | null>(null);
   const ideBrowserShown = previewTabActive && !!ideBrowserId && !selectedDesignScreen;
-  const openIdeBrowser = (url: string) => {
-    const existing = ideBrowserTabs.find((t) => t.url === url);
+  const openIdeBrowser = (url: string, reuseSite = false) => {
+    const existing = ideBrowserTabs.find((t) => t.url === url || (reuseSite && sameOrigin(t.url, url)));
     const tab = existing || newBrowserTab(url);
     if (!existing) setIdeBrowserTabs((prev) => [...prev, tab]);
     setIdeBrowserId(tab.id);
@@ -6192,11 +6199,12 @@ export const App: React.FC = () => {
   // links de janela nova dentro de uma aba de navegador viram outra aba, no modo em que o usuário está
   const openLinkInAppRef = useRef<(url: string) => void>(() => {});
   useEffect(() => window.electronAPI?.shell?.onOpenBrowserTab?.((u) => openLinkInAppRef.current(u)), []);
-  const openLinkInApp = (url: string) => {
-    if (activeTab === 'cli') setCliBrowserRequest({ url, nonce: Date.now() });
+  // reuseSite: links do topo e da lista de portas voltam para a aba do mesmo site em vez de abrir outra
+  const openLinkInApp = (url: string, reuseSite = false) => {
+    if (activeTab === 'cli') setCliBrowserRequest({ url, nonce: Date.now(), reuse: reuseSite });
     else {
       if (activeTab !== 'ide') setActiveTab('ide');
-      openIdeBrowser(url);
+      openIdeBrowser(url, reuseSite);
     }
   };
   openLinkInAppRef.current = openLinkInApp;
@@ -11957,7 +11965,7 @@ Se encontrar qualquer problema, corrija-o imediatamente e explique o ajuste real
                   <SidebarPanels
                     previewUrl={ideBrowserTabs.find((t) => t.id === ideBrowserId)?.url ?? null}
                     projects={headerProjectsList}
-                    onOpenPreview={openIdeBrowser}
+                    onOpenPreview={(u) => openIdeBrowser(u, true)}
                     activeTab={activeActivityTab}
                     workspacePath={workspacePath}
                     themeTokens={themeTokens}
@@ -12889,6 +12897,18 @@ Se encontrar qualquer problema, corrija-o imediatamente e explique o ajuste real
                   </div>
                 )}
 
+                {/* Notebook: voltar do JSON para o editor de células */}
+                {activeFile && isNotebookFile(activeFile.name) && nbRawFiles.includes(activeFile.path) && (
+                  <div
+                    className="df-pressable"
+                    onClick={() => setNbRawFiles((l) => l.filter((p) => p !== activeFile.path))}
+                    style={{ width: 26, height: 26, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', borderRadius: 4 }}
+                    title="Abrir como notebook"
+                  >
+                    <NotebookText size={15} color={themeTokens.textPrimary} />
+                  </div>
+                )}
+
                 {/* 1. Split Editor Right / Vertical */}
                 <div
                   className="df-pressable"
@@ -13721,6 +13741,20 @@ Se encontrar qualquer problema, corrija-o imediatamente e explique o ajuste real
                     })()}
                   </div>
                 </div>
+              ) : activeFile && isNotebookFile(activeFile.name) && !nbRawFiles.includes(activeFile.path) ? (
+                <NotebookEditor
+                  key={activeFile.path}
+                  filePath={activeFile.path}
+                  content={activeFile.content}
+                  onChange={handleEditorChange}
+                  onSave={(c) => { handleEditorChange(c); setTimeout(() => handleSaveActiveFileRef.current(), 80); }}
+                  cwd={workspacePath}
+                  isDark={isEffectiveDark}
+                  accentColor={accentColor}
+                  tokens={{ textPrimary: themeTokens.textPrimary, textSecondary: themeTokens.textSecondary, textMuted: themeTokens.textMuted, bgCard: themeTokens.bgCard, border: themeTokens.border }}
+                  monacoTheme={isEffectiveDark ? 'aura-dev-dark' : 'light'}
+                  onOpenRaw={() => setNbRawFiles((l) => [...l, activeFile.path])}
+                />
               ) : activeFile && isPreviewableFile(activeFile.name) && showMarkdownPreview ? (
                 <div style={{ display: 'flex', height: '100%', width: '100%' }}>
                   {/* Source (left) */}
@@ -19572,7 +19606,7 @@ Se encontrar qualquer problema, corrija-o imediatamente e explique o ajuste real
             accentColor={accentColor}
             onClose={() => setLinkChoice(null)}
             onDefault={() => { window.electronAPI?.shell?.openExternal?.(linkChoice.url); setLinkChoice(null); }}
-            onApp={() => { openLinkInApp(linkChoice.url); setLinkChoice(null); }}
+            onApp={() => { openLinkInApp(linkChoice.url, true); setLinkChoice(null); }}
           />
         )}
         {toastMessage && (

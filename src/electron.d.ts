@@ -210,6 +210,17 @@ export interface ElectronAPI {
     savePdf: (payload: { pdfPath: string; defaultName: string }) => Promise<{ path?: string; canceled?: boolean; error?: string }>;
     printPdf: (payload: { defaultName: string }) => Promise<{ path?: string; canceled?: boolean; error?: string }>;
   };
+  notebook?: {
+    pythons: (cwd: string) => Promise<Array<{ path: string; label: string; source: string }>>;
+    installPython: () => Promise<{ success: boolean; manual?: boolean; action?: 'install' | 'upgrade'; output: string }>;
+    createVenv: (cwd: string, python: string) => Promise<{ success: boolean; python?: string; output: string }>;
+    start: (id: string, python: string, cwd: string) => Promise<{ success: boolean; error?: string }>;
+    execute: (id: string, cell: string, code: string) => Promise<boolean>;
+    interrupt: (id: string) => Promise<boolean>;
+    status: (id: string) => Promise<{ running: boolean; python?: string; version?: string }>;
+    shutdown: (id: string) => Promise<void>;
+    onEvent: (cb: (e: any) => void) => () => void;
+  };
   passwords?: {
     available: () => Promise<boolean>;
     list: (origin?: string) => Promise<Array<{ id: string; origin: string; username: string; updatedAt: number }>>;

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Sparkles, Download, ExternalLink } from 'lucide-react';
+import { Download, ExternalLink } from 'lucide-react';
 import { popupColors } from './PopupPortal';
 import { logSystemActivity } from '../../utils/brainService';
 
@@ -19,7 +19,7 @@ const plainNotes = (md: string) =>
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-/** Ícone brilhante ao lado da foto do usuário: aparece só quando há release nova no GitHub e abre o popup de atualização. */
+/** Ícone de download com uma bolinha, ao lado da foto do usuário: aparece só quando há release nova no GitHub e abre o popup de atualização. */
 export const AppUpdateButton: React.FC<{
   isDark: boolean;
   accentColor: string;
@@ -46,7 +46,7 @@ export const AppUpdateButton: React.FC<{
     try { seen = localStorage.getItem(NOTIFIED_KEY); } catch {}
     if (seen !== res.info.latest) {
       try { localStorage.setItem(NOTIFIED_KEY, res.info.latest); } catch {}
-      notifyRef.current(`Aura Dev ${res.info.latest} disponível`, `Você está na versão ${res.info.current}. Clique no ícone brilhante ao lado da sua foto para atualizar.`);
+      notifyRef.current(`Aura Dev ${res.info.latest} disponível`, `Você está na versão ${res.info.current}. Clique no ícone de download ao lado da sua foto para atualizar.`);
     }
   }, [api]);
 
@@ -79,12 +79,13 @@ export const AppUpdateButton: React.FC<{
   return (
     <div style={{ position: 'relative' }}>
       <div
-        className="df-pressable df-update-glow"
+        className="df-pressable"
         onClick={() => setOpen((v) => !v)}
         title={`Nova versão ${info.latest} disponível`}
-        style={{ ['--update-color' as any]: accentColor, width: 24, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center', color: accentColor, cursor: 'pointer' }}
+        style={{ position: 'relative', width: 24, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center', color: accentColor, cursor: 'pointer' }}
       >
-        <Sparkles size={18} />
+        <Download size={18} />
+        <span style={{ position: 'absolute', top: 1, right: 1, width: 8, height: 8, borderRadius: 4, background: '#ef4444' }} />
       </div>
       {open && (
         <>

@@ -330,6 +330,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     savePdf: (payload: { pdfPath: string; defaultName: string }) => ipcRenderer.invoke('latex:savePdf', payload),
     printPdf: (payload: { defaultName: string }) => ipcRenderer.invoke('latex:printPdf', payload),
   },
+  notebook: {
+    pythons: (cwd: string) => ipcRenderer.invoke('nb:pythons', { cwd }),
+    installPython: () => ipcRenderer.invoke('nb:installPython'),
+    createVenv: (cwd: string, python: string) => ipcRenderer.invoke('nb:createVenv', { cwd, python }),
+    start: (id: string, python: string, cwd: string) => ipcRenderer.invoke('nb:start', { id, python, cwd }),
+    execute: (id: string, cell: string, code: string) => ipcRenderer.invoke('nb:execute', { id, cell, code }),
+    interrupt: (id: string) => ipcRenderer.invoke('nb:interrupt', { id }),
+    status: (id: string) => ipcRenderer.invoke('nb:status', { id }),
+    shutdown: (id: string) => ipcRenderer.invoke('nb:shutdown', { id }),
+    onEvent: (cb: (e: any) => void) => {
+      const h = (_e: unknown, payload: any) => cb(payload);
+      ipcRenderer.on('nb:event', h);
+      return () => ipcRenderer.removeListener('nb:event', h);
+    },
+  },
   passwords: {
     available: () => ipcRenderer.invoke('passwords:available'),
     list: (origin?: string) => ipcRenderer.invoke('passwords:list', { origin }),

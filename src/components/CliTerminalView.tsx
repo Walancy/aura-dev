@@ -9,6 +9,7 @@ import type { TerminalSkinId } from './TerminalSkin';
 import { getFieldTokens } from '../utils/fieldTokens';
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import {
+  NotebookText,
   GitPullRequestArrow,
   PlayCircle,
   SquareTerminal,
@@ -83,14 +84,15 @@ import Editor, { DiffEditor } from '@monaco-editor/react';
 import { defineAuraDarkTheme } from './monacoTheme';
 import { AUTOCOMPLETE_OPTIONS, setupAutocomplete } from './monacoAutocomplete';
 import { OutlineTimelineCards } from './ide/OutlineTimelineCards';
-import { getFileLanguage, isMarkdownFile, isPreviewableFile, isSvgFile, isTexFile } from '../utils/editor';
+import { getFileLanguage, isMarkdownFile, isNotebookFile, isPreviewableFile, isSvgFile, isTexFile } from '../utils/editor';
 import { LatexPreview } from './ide/LatexPreview';
 import { SvgPreview } from './ide/SvgPreview';
+import { NotebookEditor } from './notebook/NotebookEditor';
 import { CodeSelectionAi } from './ide/CodeSelectionAi';
 import { AI_PROVIDERS } from '../constants/ai';
 import { BrowserView } from './browser/BrowserView';
 import { BrowserTabIcon } from './browser/BrowserTabIcon';
-import { newBrowserTab, patchTab, type BrowserTab } from './browser/browserTabs';
+import { newBrowserTab, patchTab, sameOrigin, type BrowserTab } from './browser/browserTabs';
 import { renderMarkdownPreview } from '../utils/markdown';
 import { ConfirmDeleteModal } from './modals/ConfirmDeleteModal';
 import { SidebarPanels } from './ide/SidebarPanels';
@@ -195,7 +197,7 @@ export interface CliTerminalViewProps {
   /** pedido externo (notificação "Revisar"): abre este pull request no painel de reviews */
   reviewRequest?: { repo: string; number: number; nonce: number } | null;
   /** pedido externo (link do header): abre este endereço numa aba de navegador */
-  browserRequest?: { url: string; nonce: number } | null;
+  browserRequest?: { url: string; nonce: number; reuse?: boolean } | null;
   onOpenIssueDetails?: (issueNumber: number) => void;
   gitIssues?: GitHubIssueItem[];
   refreshGitHubIssues?: () => Promise<void>;
@@ -312,6 +314,9 @@ const PdfFrame: React.FC<{ dataUrl: string; title: string }> = ({ dataUrl, title
   }, [dataUrl]);
   return url ? <iframe className="df-view-enter" title={title} src={url} style={{ width: '100%', height: '100%', border: 'none', background: '#fff' }} /> : <span>Carregando…</span>;
 };
+
+// último pedido de navegador já atendido: o pedido fica guardado no App e, sem isto, reabriria a aba quando o CLI é montado de novo
+let lastBrowserNonce = 0;
 
 export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
   workspacePath,
@@ -746,6 +751,19 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
     try { const saved = Number(localStorage.getItem('ide_explorer_width')); return Math.max(180, Math.min(800, saved && saved !== 280 ? saved : 340)); } catch { return 340; }
   });
   const [isExplorerCollapsed, setIsExplorerCollapsed] = useState<boolean>(false);
+  // a barra lateral contrai e expande com animação: continua montada durante a saída e entra com largura 0
+  const [sbMounted, setSbMounted] = useState(true);
+  const [sbOpen, setSbOpen] = useState(true);
+  useEffect(() => {
+    if (!isExplorerCollapsed) {
+      setSbMounted(true);
+      const r = requestAnimationFrame(() => requestAnimationFrame(() => setSbOpen(true)));
+      return () => cancelAnimationFrame(r);
+    }
+    setSbOpen(false);
+    const t = setTimeout(() => setSbMounted(false), 280);
+    return () => clearTimeout(t);
+  }, [isExplorerCollapsed]);
   const showPrDetail = sidebarTab === 'reviews' && !isExplorerCollapsed && prTarget !== null;
   const showActions = sidebarTab === 'actions' && !isExplorerCollapsed;
 
@@ -753,8 +771,8 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
   const [browserTabs, setBrowserTabs] = useState<BrowserTab[]>([]);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
   const browserOn = !!activeBrowserId && browserTabs.some((t) => t.id === activeBrowserId);
-  const openBrowserTab = (url: string) => {
-    const existing = browserTabs.find((t) => t.url === url);
+  const openBrowserTab = (url: string, reuseSite = false) => {
+    const existing = browserTabs.find((t) => t.url === url || (reuseSite && sameOrigin(t.url, url)));
     const tab = existing || newBrowserTab(url);
     if (!existing) setBrowserTabs((prev) => [...prev, tab]);
     setActiveBrowserId(tab.id);
@@ -770,7 +788,9 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
     if (activeBrowserId === id) setActiveBrowserId(left[left.length - 1]?.id ?? null);
   };
   useEffect(() => {
-    if (browserRequest) openBrowserTab(browserRequest.url);
+    if (!browserRequest || browserRequest.nonce <= lastBrowserNonce) return;
+    lastBrowserNonce = browserRequest.nonce;
+    openBrowserTab(browserRequest.url, browserRequest.reuse);
   }, [browserRequest?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!reviewRequest) return;
@@ -1934,6 +1954,8 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
   viewerRef.current = viewer;
   const cliEditorInstanceRef = useRef<any>(null);
   const [cliEditor, setCliEditor] = useState<any>(null);
+  // notebooks abertos como JSON (por padrão abrem no editor de células)
+  const [nbRawPaths, setNbRawPaths] = useState<string[]>([]);
   const [texCodeHidden, setTexCodeHidden] = useState(false);
   const [viewerCursor, setViewerCursor] = useState({ line: 1, col: 1, tabSize: 2, eol: 'LF' as 'LF' | 'CRLF' });
   const [viewerBlame, setViewerBlame] = useState('');
@@ -3626,9 +3648,9 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
       {/* =================================================================== */}
       {/* 1. LEFT PANE: PAINEL LATERAL (ARQUIVOS / GIT / ISSUES / DESIGN)     */}
       {/* =================================================================== */}
-      {!isExplorerCollapsed && (
-        // com o navegador aberto a barra lateral contrai (e expande ao voltar); o conteúdo mantém a largura para não reorganizar durante a animação
-        <div style={{ width: browserOn ? 0 : explorerWidth, height: '100%', flexShrink: 0, overflow: 'hidden', opacity: browserOn ? 0 : 1, transition: isDraggingExplorer ? 'none' : 'width 0.26s var(--ease-out), opacity 0.2s ease' }}>
+      {sbMounted && (
+        // o conteúdo mantém a largura para não reorganizar durante a animação de contrair e expandir
+        <div style={{ width: sbOpen ? explorerWidth : 0, height: '100%', flexShrink: 0, overflow: 'hidden', opacity: sbOpen ? 1 : 0, transition: isDraggingExplorer ? 'none' : 'width 0.26s var(--ease-out), opacity 0.2s ease' }}>
         <div
           data-tour="cli-sidebar-pane"
           style={{
@@ -4956,7 +4978,7 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
       {/* =================================================================== */}
       {/* 2. SPLITTER RESIZER (DRAGGABLE)                                     */}
       {/* =================================================================== */}
-      {!isExplorerCollapsed && !browserOn && (
+      {!isExplorerCollapsed && (
         <div
           className={`resizer-col ${isDraggingExplorer ? 'dragging' : ''}`}
           onMouseDown={handleStartExplorerResize}
@@ -6293,6 +6315,19 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
                   </>
                 )}
 
+                {isNotebookFile(viewer.name) && nbRawPaths.includes(viewer.path) && (
+                  <button
+                    type="button"
+                    className="df-pressable"
+                    onClick={() => setNbRawPaths((l) => l.filter((p) => p !== viewer.path))}
+                    title="Abrir como notebook"
+                    style={{ height: 28, padding: '0 10px', borderRadius: 6, border: 'none', background: isEffectiveDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.05)', color: themeTokens.textPrimary, fontSize: 11.5, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                  >
+                    <NotebookText size={13} />
+                    <span>Notebook</span>
+                  </button>
+                )}
+
                 {!viewer.isDiffMode && isPreviewableFile(viewer.name) && viewer.content !== undefined && (
                   <button
                     type="button"
@@ -6494,6 +6529,20 @@ export const CliTerminalView: React.FC<CliTerminalViewProps> = ({
                     }}
                   />
                 </div>
+              ) : isNotebookFile(viewer.name) && !nbRawPaths.includes(viewer.path) ? (
+                <NotebookEditor
+                  key={viewer.path}
+                  filePath={viewer.path}
+                  content={viewer.content ?? ''}
+                  onChange={(c) => setViewer((prev) => (prev && prev.path === viewer.path ? { ...prev, content: c } : prev))}
+                  onSave={(c) => void handleSaveViewerFile(c)}
+                  cwd={workspacePath}
+                  isDark={isEffectiveDark}
+                  accentColor={accentColor}
+                  tokens={{ textPrimary: themeTokens.textPrimary, textSecondary: themeTokens.textSecondary, textMuted: themeTokens.textMuted, bgCard: themeTokens.bgCard, border: themeTokens.border }}
+                  monacoTheme={isEffectiveDark ? 'cli-viewer-dark' : 'light'}
+                  onOpenRaw={() => setNbRawPaths((l) => [...l, viewer.path])}
+                />
               ) : (
                 <div style={{ width: '100%', height: '100%', display: 'flex' }}>
                   <div style={{ flex: '1 1 0', minWidth: 0, height: '100%', display: mdPreview && isTexFile(viewer.name) && texCodeHidden ? 'none' : 'block' }}>

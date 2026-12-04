@@ -75,6 +75,12 @@ export interface TerminalThemeDef {
   brightWhite?: string;
 }
 
+// Contraste mínimo do texto no tema claro (o texto das CLIs foi pensado para fundo escuro e some no claro).
+// O xterm calcula o contraste contra a cor de fundo do tema: com fundo transparente (cor da IA do terminal) ele
+// enxergaria preto, então o fundo vai branco com 1% de opacidade, que não aparece mas conta no cálculo.
+const LIGHT_MIN_CONTRAST = 4.5;
+const LIGHT_TRANSPARENT_BG = 'rgba(255, 255, 255, 0.01)';
+
 export const TERMINAL_THEMES: Record<string, TerminalThemeDef> = {
   default: {
     id: 'default',
@@ -733,8 +739,9 @@ export const NativeXTerm: React.FC<NativeXTermProps> = ({
       lineHeight: lineHeight || 1.15,
       scrollOnUserInput: scrollOnUserInput !== false,
       drawBoldTextInBrightColors: drawBoldTextInBrightColors !== false,
+      minimumContrastRatio: isDark ? 1 : LIGHT_MIN_CONTRAST,
       theme: {
-        background: transparent ? 'rgba(0, 0, 0, 0)' : isDark ? customTheme.background : '#ffffff',
+        background: transparent ? (isDark ? 'rgba(0, 0, 0, 0)' : LIGHT_TRANSPARENT_BG) : isDark ? customTheme.background : '#ffffff',
         foreground: isDark ? customTheme.foreground : '#1f1f1f',
         cursor: cursorColor || accentColor,
         cursorAccent: isDark ? customTheme.background : '#ffffff',
@@ -1316,8 +1323,9 @@ export const NativeXTerm: React.FC<NativeXTermProps> = ({
   useEffect(() => {
     if (termRef.current) {
       const customTheme = TERMINAL_THEMES[themePreset || 'default'] || TERMINAL_THEMES.default;
+      termRef.current.options.minimumContrastRatio = isDark ? 1 : LIGHT_MIN_CONTRAST;
       termRef.current.options.theme = {
-        background: transparent ? 'rgba(0, 0, 0, 0)' : isDark ? customTheme.background : '#ffffff',
+        background: transparent ? (isDark ? 'rgba(0, 0, 0, 0)' : LIGHT_TRANSPARENT_BG) : isDark ? customTheme.background : '#ffffff',
         foreground: isDark ? customTheme.foreground : '#1f1f1f',
         cursor: cursorColor || accentColor,
         cursorAccent: isDark ? customTheme.background : '#ffffff',

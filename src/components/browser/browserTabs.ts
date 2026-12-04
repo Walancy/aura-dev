@@ -25,6 +25,15 @@ export const hostLabel = (url: string): string => {
   }
 };
 
+/** Mesmo site (esquema, host e porta): a aba pode ter navegado para outra página dele. */
+export const sameOrigin = (a: string, b: string): boolean => {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return a === b;
+  }
+};
+
 /** Atualiza uma aba da lista sem mexer nas outras. */
 export const patchTab = (tabs: BrowserTab[], id: string, patch: Partial<BrowserTab>): BrowserTab[] => tabs.map((t) => (t.id === id ? { ...t, ...patch } : t));
 
